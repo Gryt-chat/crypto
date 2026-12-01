@@ -40,5 +40,10 @@ assert.ok(!verifyDmPreviewKey(device.publicKey, "d2", mine.publicKey, sig), "sig
 assert.ok(!verifyDmPreviewKey(device.publicKey, "d1", generateDmPreviewKeyPair().publicKey, sig), "a swapped key");
 assert.ok(!verifyDmPreviewKey(generateDeviceSignatureKeyPair().publicKey, "d1", mine.publicKey, sig), "another device's signature");
 assert.ok(!verifyDmPreviewKey(device.publicKey, "d1", mine.publicKey, "junk"));
+const smallOrderKey = new Uint8Array(32);
+smallOrderKey[0] = 1;
+const identityR = new Uint8Array(64);
+identityR[0] = 1;
+assert.ok(!verifyDmPreviewKey(smallOrderKey, "d1", mine.publicKey, base64Url(identityR)), "a small-order key with R = identity, S = 0");
 
 console.log("dm-preview: ok");
