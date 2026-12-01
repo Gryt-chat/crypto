@@ -5,6 +5,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { randomBytes } from "@noble/hashes/utils.js";
 
 import { base64Url, base64UrlDecode } from "./base64";
+import { ed25519Valid } from "./mls-provider";
 
 /* A DM's notification line, sealed by the sender to one recipient phone, which the server can't
    read (GRYT-2275). 0x02 | ephemeral X25519 (32) | nonce (12) | AES-256-GCM ciphertext and tag, base64url. */
@@ -87,7 +88,7 @@ export function verifyDmPreviewKey(
   signature: string,
 ): boolean {
   try {
-    return ed25519.verify(base64UrlDecode(signature), keyStatement(deviceId, previewPublicKey), deviceSignaturePublicKey);
+    return ed25519Valid(deviceSignaturePublicKey, keyStatement(deviceId, previewPublicKey), base64UrlDecode(signature));
   } catch {
     return false;
   }
