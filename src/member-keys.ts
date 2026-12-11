@@ -7,6 +7,7 @@ import { base64Url } from "./base64";
 import {
   evaluatePeerKey,
   evaluatePersonKey,
+  getPeerPin,
   type PeerKeyDecision,
   type PeerPinStore,
   type PersonKeyDecision,
@@ -73,7 +74,9 @@ export async function evaluateMemberKeys({
 
     // `known` too when it now proves a pin recorded before proofs: same keys, so nothing else moves.
     const upgrade = decision.kind === "known" && decision.verified.proven && decision.pin.dmProvenAt === undefined;
-    if ((decision.kind === "first" || upgrade) && !isSelf) {
+    // A conflict is recorded too, so the row it conflicts with sees it and neither is used.
+    const conflictFirst = decision.kind === "conflict" && !getPeerPin(store, scope, member.serverUserId);
+    if ((decision.kind === "first" || upgrade || conflictFirst) && !isSelf) {
       pinPeerKey(store, scope, member.serverUserId, decision.verified);
     }
 
@@ -85,7 +88,8 @@ export async function evaluateMemberKeys({
     });
     // Not while the DM key is in dispute: a person key would let MLS go ahead where sealing won't.
     const personUpgrade = personKey.kind === "known" && personKey.verified.proven && personKey.pin.personProvenAt === undefined;
-    if ((personKey.kind === "first" || personUpgrade) && !isSelf && (decision.kind === "first" || decision.kind === "known")) {
+    const recordPerson = personKey.kind === "first" || personUpgrade || personKey.kind === "conflict";
+    if (recordPerson && !isSelf && (decision.kind === "first" || decision.kind === "known" || decision.kind === "conflict")) {
       pinPersonKey(store, scope, member.serverUserId, personKey.verified);
     }
 

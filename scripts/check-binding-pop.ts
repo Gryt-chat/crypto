@@ -12,6 +12,7 @@ import { p256 } from "@noble/curves/nist.js";
 import {
   asIdentityScope,
   bindingPopMessage,
+  decideSealing,
   deriveDmKeyPair,
   derivePersonKeyPair,
   DM_POP_CONTEXT,
@@ -256,33 +257,51 @@ const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, p
   pins[`${SCOPE} user_phantom`] = { ...phantomPin, personPublicKey: before.personPublicKey };
   const cert = { scope: SCOPE, personPublicKey: derivePersonKeyPair(seed(7), SCOPE).publicKey } as Parameters<ReturnType<typeof trustPinnedPersonKeys>>[0];
   const trust = (requireProof: boolean, memberIds: string[]) => trustPinnedPersonKeys({ store, scope: SCOPE, memberIds, ownPersonKey: own, requireProof })(cert);
+  assert.equal(trust(false, ["user_phantom"]), false, "a legacy pin of a key proven for another row was trusted");
+  assert.equal(trust(true, ["user_bob"]), true);
+
+  // With Bob's pin gone, the legacy pin counts while proofs are optional, and not with requireProof.
+  delete pins[`${SCOPE} user_bob`];
   assert.equal(trust(false, ["user_phantom"]), true, "legacy pins still count while proofs are optional");
   assert.equal(trust(true, ["user_phantom"]), false, "a legacy pin was trusted with requireProof");
-  assert.equal(trust(true, ["user_bob"]), true);
 }
 
-/* ── one seed on two rows proves for both ─────────────────────────────────── */
+/* ── two rows proving one key: a conflict on both, used for neither ─────── */
 
 {
   pins = {};
   const run = (memberId: string, b: { dm: string; person: string }) =>
     evaluateMemberKeys({ store, scope: SCOPE, ownKey: null, members: [{ serverUserId: memberId, dmKeyBinding: b.dm, personKeyBinding: b.person }], myServerUserId: "me" });
-  await run("user_bob", await bindings());
-  await run("guest_bob", await bindings({ sub: "guest_bob" }));
-  for (const id of ["user_bob", "guest_bob"]) {
-    const pin = getPeerPin(store, SCOPE, id);
-    assert.ok(pin?.dmProvenAt && pin.personProvenAt, `${id} wasn't pinned proven`);
-  }
+  const bob = await bindings();
+  const phantom = await bindings({ sub: "user_phantom" });
+  await run("user_bob", bob);
+  const second = await run("user_phantom", phantom);
+  assert.ok(second.user_phantom.decision.kind === "conflict" && second.user_phantom.decision.conflictWith === "user_bob");
+  assert.ok(second.user_phantom.personKey.kind === "conflict" && second.user_phantom.personKey.conflictWith === "user_bob");
+  const first = await run("user_bob", bob);
+  assert.ok(first.user_bob.decision.kind === "conflict", "the row seen first was picked silently");
+  assert.equal(first.user_bob.personKey.kind, "conflict");
 
-  // Trusted for one listed holder, never for two: a key pinned to two people names neither.
+  const sealing = decideSealing({ members: [{ memberId: "user_bob", keyState: first.user_bob }], self: { memberId: "me", publicKey: new Uint8Array(32) } });
+  assert.deepEqual(sealing.kind === "plaintext" && sealing.blockedBy, [{ memberId: "user_bob", reason: "conflict" }]);
+
   const cert = { scope: SCOPE, personPublicKey: derivePersonKeyPair(seed(7), SCOPE).publicKey } as Parameters<ReturnType<typeof trustPinnedPersonKeys>>[0];
   const trust = (memberIds: string[], own = seed(3)) =>
     trustPinnedPersonKeys({ store, scope: SCOPE, memberIds, ownPersonKey: derivePersonKeyPair(own, SCOPE).publicKey })(cert);
+  assert.equal(trust(["user_bob"]), false, "a key proven on two rows was trusted for one");
+  assert.equal(trust(["user_phantom"]), false, "a key proven on two rows was trusted for the phantom");
+
+  /* ── trust needs exactly one holder ─────────────────────────────────────── */
+
+  pins = {};
+  const legacy = await bindings({ sub: null });
+  await run("user_bob", legacy);
+  await run("user_twin", legacy);
   assert.equal(trust(["user_bob"]), true);
   assert.equal(trust(["user_bob", "user_bob"]), true, "a member listed twice counted as two");
-  assert.equal(trust(["user_bob", "guest_bob"]), false, "a key pinned for two listed members was trusted");
+  assert.equal(trust(["user_bob", "user_twin"]), false, "a key pinned for two listed members was trusted");
   assert.equal(trust(["user_bob"], seed(7)), false, "a key that is yours and pinned for a member was trusted");
   assert.equal(trust([], seed(7)), true);
 }
 
-console.log("binding-pop: the vectors hold, a binding proves its key for its member only, copies and downgrades are refused, requireProof trusts proven pins only, and trust needs exactly one holder, and verification is cofactorless");
+console.log("binding-pop: the vectors hold, a binding proves its key for its member only, copies and downgrades are refused, requireProof trusts proven pins only, and trust needs exactly one holder, a key proven on two rows is a conflict, and verification is cofactorless");

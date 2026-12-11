@@ -52,6 +52,8 @@ export type PeerKeyDecision =
    * this is broken rather than plausible, and it never becomes a pin.
    */
   | { kind: "unusable"; reason: string }
+  /** Proven, but another pinned row here proved the same key. Neither is used; warn about both. */
+  | { kind: "conflict"; reason: string; conflictWith: string; verified: VerifiedDmKeyBinding }
   /** Nobody pinned yet. The caller pins this and carries on. */
   | { kind: "first"; verified: VerifiedDmKeyBinding }
   /** The same person and the same keys as last time. */
@@ -76,23 +78,26 @@ function pinKey(scope: IdentityScope, memberId: string): string {
   return `${scope} ${memberId}`;
 }
 
-/** Whether any other member's pin on this server, listed or not, holds `key` as proven. */
-function provenForAnother(
+/** Another member whose pin on this server, listed or not, holds `key` as proven, or null. */
+export function provenForAnother(
   store: PeerPinStore,
   scope: IdentityScope,
   memberId: string,
   field: "dm" | "person",
   key: string,
-): boolean {
+): string | null {
   const own = pinKey(scope, memberId);
-  return Object.entries(store.read()).some(([id, pin]) =>
+  const found = Object.entries(store.read()).find(([id, pin]) =>
     id !== own &&
     id.startsWith(`${scope} `) &&
     (field === "dm"
       ? pin.dmPublicKey === key && pin.dmProvenAt !== undefined
       : pin.personPublicKey === key && pin.personProvenAt !== undefined),
   );
+  return found ? found[0].slice(scope.length + 1) : null;
 }
+
+const CONFLICT = "Another member here proved this same key, so it's used for neither until somebody compares codes.";
 
 export function listPeerPins(store: PeerPinStore): Record<string, PeerPin> {
   return store.read();
@@ -234,6 +239,8 @@ export async function evaluatePeerKey({
   const pin = getPeerPin(store, scope, memberId);
   const refused = verified.proven ? null : legacyRefusal(store, scope, memberId, pin?.dmProvenAt, "dm", base64Url(verified.dmPublicKey));
   if (refused) return { kind: "unusable", reason: refused };
+  const conflictWith = verified.proven ? provenForAnother(store, scope, memberId, "dm", base64Url(verified.dmPublicKey)) : null;
+  if (conflictWith) return { kind: "conflict", reason: CONFLICT, conflictWith, verified };
   if (!pin) return { kind: "first", verified };
 
   const changedIdentity = pin.thumbprint !== verified.identityThumbprint;
@@ -265,6 +272,8 @@ export type PersonKeyDecision =
   | { kind: "none" }
   /** A binding that doesn't check out. It never becomes part of a pin. */
   | { kind: "unusable"; reason: string }
+  /** Proven, but another pinned row here proved the same person key. Like the DM key's `conflict`. */
+  | { kind: "conflict"; reason: string; conflictWith: string; verified: VerifiedPersonKeyBinding }
   /** No pin for this member yet, so nothing to check who signed it against. Pin the DM key first. */
   | { kind: "unpinned"; verified: VerifiedPersonKeyBinding }
   /** Signed by the pinned identity, and no person key recorded yet. The caller records it. */
@@ -304,6 +313,8 @@ export async function evaluatePersonKey({
   const presented = base64Url(verified.personPublicKey);
   const refused = verified.proven ? null : legacyRefusal(store, scope, memberId, pin?.personProvenAt, "person", presented);
   if (refused) return { kind: "unusable", reason: refused };
+  const conflictWith = verified.proven ? provenForAnother(store, scope, memberId, "person", presented) : null;
+  if (conflictWith) return { kind: "conflict", reason: CONFLICT, conflictWith, verified };
   if (!pin) return { kind: "unpinned", verified };
 
   const changedIdentity = pin.thumbprint !== verified.identityThumbprint;
@@ -363,7 +374,8 @@ export function trustPinnedPersonKeys({
     const presented = base64Url(certificate.personPublicKey);
     const holders = [...new Set(memberIds)].filter((id) => {
       const pin = getPeerPin(store, scope, id);
-      return pin?.personPublicKey === presented && (!requireProof || pin.personProvenAt !== undefined);
+      return pin?.personPublicKey === presented && (!requireProof || pin.personProvenAt !== undefined) &&
+        !provenForAnother(store, scope, id, "person", presented);
     });
     return holders.length + (presented === own ? 1 : 0) === 1;
   };
