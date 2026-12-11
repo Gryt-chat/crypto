@@ -26,6 +26,7 @@ assert.equal(
 const MODULES = [
   "attachments",
   "base64",
+  "binding-pop",
   "comparison-code",
   "conversation-encryption",
   "crockford",

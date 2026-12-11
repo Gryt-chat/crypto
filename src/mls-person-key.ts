@@ -8,6 +8,7 @@ import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import { base64Url, base64UrlDecode } from "./base64";
+import { bindingPopMessage, checkPop, PERSON_POP_CONTEXT } from "./binding-pop";
 import { es256Valid } from "./dm-key-binding";
 import { asIdentityScope, type IdentityScope } from "./scope";
 import { assertUsableSeed } from "./seed-words";
@@ -32,6 +33,8 @@ export interface VerifiedPersonKeyBinding {
   scope: IdentityScope;
   /** Seconds since the epoch. */
   signedAt: number;
+  /** The person key signed `sub` and `pop` for the member id it was verified for. */
+  proven?: boolean;
 }
 
 function utf8(value: string): Uint8Array<ArrayBuffer> {
@@ -51,6 +54,8 @@ export async function signPersonKeyBinding({
   scope,
   identityPrivateKey,
   identityPublicJwk,
+  serverUserId,
+  personPrivateKey,
   now = Math.floor(Date.now() / 1000),
 }: {
   personPublicKey: Uint8Array;
@@ -58,11 +63,25 @@ export async function signPersonKeyBinding({
   /** A WebCrypto key on the desktop, a signing function on React Native. */
   identityPrivateKey: CryptoKey | ((bytes: Uint8Array) => Promise<Uint8Array>);
   identityPublicJwk: JsonWebKey;
+  /** Your member id on this server. With `personPrivateKey`, adds the proof (`sub`, `pop`). */
+  serverUserId?: string;
+  personPrivateKey?: Uint8Array;
   now?: number;
 }): Promise<string> {
   if (personPublicKey.length !== 32) throw new Error("A person key is 32 bytes.");
   const header = { alg: "ES256", typ: "JWT", jwk: identityPublicJwk };
-  const payload = { iss: BINDING_ISSUER, scope, person: base64Url(personPublicKey), iat: now };
+  const payload: Record<string, unknown> = { iss: BINDING_ISSUER, scope, person: base64Url(personPublicKey), iat: now };
+  if ((serverUserId === undefined) !== (personPrivateKey === undefined)) {
+    throw new Error("A proven person key binding needs both the member id and the person key.");
+  }
+  if (serverUserId !== undefined && personPrivateKey !== undefined) {
+    if (base64Url(ed25519.getPublicKey(personPrivateKey)) !== base64Url(personPublicKey)) {
+      throw new Error("That private key is not the person key being bound.");
+    }
+    const message = bindingPopMessage(PERSON_POP_CONTEXT, scope, serverUserId, jwkThumbprint(identityPublicJwk), now);
+    payload.sub = serverUserId;
+    payload.pop = base64Url(ed25519.sign(message, personPrivateKey));
+  }
   const signingInput = `${base64Url(utf8(JSON.stringify(header)))}.${base64Url(
     utf8(JSON.stringify(payload)),
   )}`;
@@ -77,10 +96,14 @@ export async function signPersonKeyBinding({
   return `${signingInput}.${base64Url(signature)}`;
 }
 
-/** The same checks as `verifyDmKeyBinding`, under a different issuer. Throws on anything wrong. */
+/**
+ * The same checks as `verifyDmKeyBinding`, under a different issuer. Throws on anything wrong,
+ * including a `sub` other than `memberId`. `proven` needs `memberId`.
+ */
 export async function verifyPersonKeyBinding(
   binding: string,
   expectedScope: IdentityScope,
+  memberId?: string,
 ): Promise<VerifiedPersonKeyBinding> {
   const parts = binding.split(".");
   if (parts.length !== 3) throw new Error("A person key binding is a compact JWT with three parts.");
@@ -129,10 +152,20 @@ export async function verifyPersonKeyBinding(
   const personPublicKey = base64UrlDecode(payload.person);
   if (personPublicKey.length !== 32) throw new Error("A person key is 32 bytes.");
 
+  const identityThumbprint = jwkThumbprint(jwk as JsonWebKey);
+  const proven = checkPop(
+    payload,
+    PERSON_POP_CONTEXT,
+    identityThumbprint,
+    (message, signature) => ed25519.verify(signature, message, personPublicKey, { zip215: false }),
+    memberId,
+  );
+
   return {
     personPublicKey,
-    identityThumbprint: jwkThumbprint(jwk as JsonWebKey),
+    identityThumbprint,
     scope: asIdentityScope(payload.scope as string),
     signedAt: payload.iat,
+    proven,
   };
 }

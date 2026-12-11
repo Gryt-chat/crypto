@@ -38,6 +38,8 @@ export interface PeerPin {
    * moves; kept when a person key is first recorded, since the compared identity signed it.
    */
   comparedAt?: number;
+  /** When the person key first proved itself for this member (GRYT-2689). Dropped along with `personPublicKey`. */
+  personProvenAt?: number;
 }
 
 export type PeerKeyDecision =
@@ -70,6 +72,22 @@ export type PeerKeyDecision =
  */
 function pinKey(scope: IdentityScope, memberId: string): string {
   return `${scope} ${memberId}`;
+}
+
+/** Whether any other member's pin on this server, listed or not, holds `key` as proven. */
+function provenForAnother(
+  store: PeerPinStore,
+  scope: IdentityScope,
+  memberId: string,
+  key: string,
+): boolean {
+  const own = pinKey(scope, memberId);
+  return Object.entries(store.read()).some(([id, pin]) =>
+    id !== own &&
+    id.startsWith(`${scope} `) &&
+    pin.personPublicKey === key &&
+    pin.personProvenAt !== undefined,
+  );
 }
 
 export function listPeerPins(store: PeerPinStore): Record<string, PeerPin> {
@@ -115,7 +133,10 @@ export function pinPeerKey(
     comparedAt: sameKeys ? existing?.comparedAt : undefined,
   };
   // A deliberate re-pin starts the person key over too; the next binding is recorded fresh.
-  if (sameKeys && existing?.personPublicKey) pin.personPublicKey = existing.personPublicKey;
+  if (sameKeys && existing?.personPublicKey) {
+    pin.personPublicKey = existing.personPublicKey;
+    if (existing.personProvenAt !== undefined) pin.personProvenAt = existing.personProvenAt;
+  }
 
   pins[key] = pin;
   store.write(pins);
@@ -217,6 +238,19 @@ export async function evaluatePeerKey({
   return { kind: "known", verified, pin };
 }
 
+/** Why a legacy binding is refused (GRYT-2689), or null when it's still accepted. */
+function legacyRefusal(
+  store: PeerPinStore,
+  scope: IdentityScope,
+  memberId: string,
+  provenAt: number | undefined,
+  key: string,
+): string | null {
+  if (provenAt !== undefined) return "This member proved this key before, and this binding doesn't.";
+  if (provenForAnother(store, scope, memberId, key)) return "Another member here has proved this key as theirs.";
+  return null;
+}
+
 export type PersonKeyDecision =
   /** They have published no person key. */
   | { kind: "none" }
@@ -252,12 +286,15 @@ export async function evaluatePersonKey({
 
   let verified: VerifiedPersonKeyBinding;
   try {
-    verified = await verifyPersonKeyBinding(binding, scope);
+    verified = await verifyPersonKeyBinding(binding, scope, memberId);
   } catch (error) {
     return { kind: "unusable", reason: error instanceof Error ? error.message : String(error) };
   }
 
   const pin = getPeerPin(store, scope, memberId);
+  const presented = base64Url(verified.personPublicKey);
+  const refused = verified.proven ? null : legacyRefusal(store, scope, memberId, pin?.personProvenAt, presented);
+  if (refused) return { kind: "unusable", reason: refused };
   if (!pin) return { kind: "unpinned", verified };
 
   const changedIdentity = pin.thumbprint !== verified.identityThumbprint;
@@ -267,8 +304,8 @@ export async function evaluatePersonKey({
 }
 
 /**
- * Record a person key on an existing pin. Refuses (null) unless the pin's identity signed it and
- * no other person key is there: accepting a change is `forgetPeerPin` and pinning from scratch.
+ * Record a person key on an existing pin, or mark the recorded one proven. Null unless the pin's
+ * identity signed it, it's the same key, and a proven one isn't downgraded.
  */
 export function pinPersonKey(
   store: PeerPinStore,
@@ -283,8 +320,10 @@ export function pinPersonKey(
   const personPublicKey = base64Url(verified.personPublicKey);
   if (!existing || verified.scope !== scope || existing.thumbprint !== verified.identityThumbprint) return null;
   if (existing.personPublicKey !== undefined && existing.personPublicKey !== personPublicKey) return null;
+  if (existing.personProvenAt !== undefined && !verified.proven) return null;
 
   const pin: PeerPin = { ...existing, personPublicKey, lastSeenAt: now };
+  if (verified.proven) pin.personProvenAt = existing.personProvenAt ?? now;
   pins[key] = pin;
   store.write(pins);
   return pin;
@@ -299,18 +338,24 @@ export function trustPinnedPersonKeys({
   scope,
   memberIds,
   ownPersonKey,
+  requireProof = false,
 }: {
   store: PeerPinStore;
   scope: IdentityScope;
   memberIds: readonly string[];
   /** From `derivePersonKeyPair`, public half. Your other devices carry it. */
   ownPersonKey: Uint8Array;
+  /** Only person keys proven for that member (GRYT-2689). Off until legacy bindings are gone. */
+  requireProof?: boolean;
 }): TrustPersonKey {
   const own = base64Url(ownPersonKey);
   return (certificate) => {
     if (certificate.scope !== scope) return false;
     const presented = base64Url(certificate.personPublicKey);
     if (presented === own) return true;
-    return memberIds.some((id) => getPeerPin(store, scope, id)?.personPublicKey === presented);
+    return memberIds.some((id) => {
+      const pin = getPeerPin(store, scope, id);
+      return pin?.personPublicKey === presented && (!requireProof || pin.personProvenAt !== undefined);
+    });
   };
 }

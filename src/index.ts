@@ -7,6 +7,7 @@ export * from "./attachments";
 // Exported so both apps can drop their own copies, one of which is the `btoa`
 // version this replaces.
 export * from "./base64";
+export * from "./binding-pop";
 export * from "./comparison-code";
 export * from "./conversation-encryption";
 export * from "./crockford";
