@@ -51,7 +51,9 @@ export type PeerKeyDecision =
    * Something arrived and did not check out. Not the same as a changed key —
    * this is broken rather than plausible, and it never becomes a pin.
    */
-  | { kind: "unusable"; reason: string }
+  | { kind: "unusable"; reason: string; /** Who held this key first, when that is why. */ heldBy?: string }
+  /** Proven, but another pinned row here proved the same key. Neither is used; warn about both. */
+  | { kind: "conflict"; reason: string; conflictWith: string; verified: VerifiedDmKeyBinding }
   /** Nobody pinned yet. The caller pins this and carries on. */
   | { kind: "first"; verified: VerifiedDmKeyBinding }
   /** The same person and the same keys as last time. */
@@ -76,22 +78,46 @@ function pinKey(scope: IdentityScope, memberId: string): string {
   return `${scope} ${memberId}`;
 }
 
-/** Whether any other member's pin on this server, listed or not, holds `key` as proven. */
-function provenForAnother(
+/** Another member whose pin on this server, listed or not, holds `key` as proven, or null. */
+export function provenForAnother(
   store: PeerPinStore,
   scope: IdentityScope,
   memberId: string,
   field: "dm" | "person",
   key: string,
-): boolean {
+): string | null {
   const own = pinKey(scope, memberId);
-  return Object.entries(store.read()).some(([id, pin]) =>
+  const found = Object.entries(store.read()).find(([id, pin]) =>
     id !== own &&
     id.startsWith(`${scope} `) &&
     (field === "dm"
       ? pin.dmPublicKey === key && pin.dmProvenAt !== undefined
       : pin.personPublicKey === key && pin.personProvenAt !== undefined),
   );
+  return found ? found[0].slice(scope.length + 1) : null;
+}
+
+const CONFLICT = "Another member here proved this same key at the same time, so it's used for neither.";
+const SEEN_FIRST = "Another member here proved this key first, so it stays theirs.";
+
+/**
+ * How a proven key stands against other members pinned with it. The row that has held it longest wins and
+ * a newer claim is refused; rows first seen in the same pass (`now`) are a conflict, used for neither.
+ */
+function againstOthers(store: PeerPinStore, scope: IdentityScope, memberId: string, field: "dm" | "person", key: string, now: number) {
+  const since = (pin: PeerPin | undefined) => ((field === "dm" ? pin?.dmPublicKey : pin?.personPublicKey) === key ? pin?.firstSeenAt : undefined);
+  const own = pinKey(scope, memberId);
+  const pins = store.read();
+  const mine = since(pins[own]) ?? now;
+  // Legacy holders count too, so the answer doesn't depend on which row is evaluated first.
+  const others = Object.entries(pins)
+    .filter(([id, pin]) => id !== own && id.startsWith(`${scope} `) && since(pin) !== undefined)
+    .map(([id, pin]) => ({ id: id.slice(scope.length + 1), at: since(pin) as number }))
+    .sort((a, b) => a.at - b.at);
+  const oldest = others[0];
+  if (!oldest || mine < oldest.at) return null;
+  if (mine > oldest.at) return { kind: "unusable" as const, reason: SEEN_FIRST, heldBy: oldest.id };
+  return { kind: "conflict" as const, reason: CONFLICT, conflictWith: oldest.id };
 }
 
 export function listPeerPins(store: PeerPinStore): Record<string, PeerPin> {
@@ -211,7 +237,10 @@ export async function evaluatePeerKey({
   scope,
   memberId,
   binding,
+  now = Date.now(),
 }: {
+  /** When this member list is evaluated; rows first seen in the same pass share it. */
+  now?: number;
   /** Where pins live. See {@link PeerPinStore}. */
   store: PeerPinStore;
   scope: IdentityScope;
@@ -234,6 +263,8 @@ export async function evaluatePeerKey({
   const pin = getPeerPin(store, scope, memberId);
   const refused = verified.proven ? null : legacyRefusal(store, scope, memberId, pin?.dmProvenAt, "dm", base64Url(verified.dmPublicKey));
   if (refused) return { kind: "unusable", reason: refused };
+  const against = verified.proven ? againstOthers(store, scope, memberId, "dm", base64Url(verified.dmPublicKey), now) : null;
+  if (against) return against.kind === "conflict" ? { ...against, verified } : against;
   if (!pin) return { kind: "first", verified };
 
   const changedIdentity = pin.thumbprint !== verified.identityThumbprint;
@@ -264,7 +295,9 @@ export type PersonKeyDecision =
   /** They have published no person key. */
   | { kind: "none" }
   /** A binding that doesn't check out. It never becomes part of a pin. */
-  | { kind: "unusable"; reason: string }
+  | { kind: "unusable"; reason: string; /** Who held this key first, when that is why. */ heldBy?: string }
+  /** Proven, but another pinned row here proved the same person key. Like the DM key's `conflict`. */
+  | { kind: "conflict"; reason: string; conflictWith: string; verified: VerifiedPersonKeyBinding }
   /** No pin for this member yet, so nothing to check who signed it against. Pin the DM key first. */
   | { kind: "unpinned"; verified: VerifiedPersonKeyBinding }
   /** Signed by the pinned identity, and no person key recorded yet. The caller records it. */
@@ -285,7 +318,10 @@ export async function evaluatePersonKey({
   scope,
   memberId,
   binding,
+  now = Date.now(),
 }: {
+  /** As for `evaluatePeerKey`. */
+  now?: number;
   store: PeerPinStore;
   scope: IdentityScope;
   memberId: string;
@@ -304,6 +340,8 @@ export async function evaluatePersonKey({
   const presented = base64Url(verified.personPublicKey);
   const refused = verified.proven ? null : legacyRefusal(store, scope, memberId, pin?.personProvenAt, "person", presented);
   if (refused) return { kind: "unusable", reason: refused };
+  const against = verified.proven ? againstOthers(store, scope, memberId, "person", presented, now) : null;
+  if (against) return against.kind === "conflict" ? { ...against, verified } : against;
   if (!pin) return { kind: "unpinned", verified };
 
   const changedIdentity = pin.thumbprint !== verified.identityThumbprint;
@@ -363,7 +401,8 @@ export function trustPinnedPersonKeys({
     const presented = base64Url(certificate.personPublicKey);
     const holders = [...new Set(memberIds)].filter((id) => {
       const pin = getPeerPin(store, scope, id);
-      return pin?.personPublicKey === presented && (!requireProof || pin.personProvenAt !== undefined);
+      return pin?.personPublicKey === presented && (!requireProof || pin.personProvenAt !== undefined) &&
+        !provenForAnother(store, scope, id, "person", presented);
     });
     return holders.length + (presented === own ? 1 : 0) === 1;
   };
