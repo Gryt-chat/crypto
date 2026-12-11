@@ -71,7 +71,9 @@ export async function evaluateMemberKeys({
       binding: member.dmKeyBinding,
     });
 
-    if (decision.kind === "first" && !isSelf) {
+    // `known` too when it now proves a pin recorded before proofs: same keys, so nothing else moves.
+    const upgrade = decision.kind === "known" && decision.verified.proven && decision.pin.dmProvenAt === undefined;
+    if ((decision.kind === "first" || upgrade) && !isSelf) {
       pinPeerKey(store, scope, member.serverUserId, decision.verified);
     }
 
@@ -82,7 +84,6 @@ export async function evaluateMemberKeys({
       binding: member.personKeyBinding,
     });
     // Not while the DM key is in dispute: a person key would let MLS go ahead where sealing won't.
-    // `known` too when it now proves a pin recorded before proofs: same key, so nothing else moves.
     const personUpgrade = personKey.kind === "known" && personKey.verified.proven && personKey.pin.personProvenAt === undefined;
     if ((personKey.kind === "first" || personUpgrade) && !isSelf && (decision.kind === "first" || decision.kind === "known")) {
       pinPersonKey(store, scope, member.serverUserId, personKey.verified);

@@ -23,8 +23,8 @@ export type SealDecision =
   | { kind: "seal"; recipients: { memberId: string; publicKey: Uint8Array }[] }
   | {
       kind: "plaintext";
-      /** Why, per member, so a composer can name them. */
-      blockedBy: { memberId: string; reason: "no-key" | "changed" | "unusable" }[];
+      /** Why, per member, so a composer can name them. `own-key` is this device, with an empty `memberId`. */
+      blockedBy: { memberId: string; reason: "no-key" | "changed" | "unusable" | "own-key" }[];
     };
 
 /**
@@ -40,11 +40,8 @@ export function decideSealing({
   /** Your own member id and DM public key on this server. */
   self: { memberId: string; publicKey: Uint8Array } | null;
 }): SealDecision {
-  if (!self) {
-    // No key of our own is a device that has not finished joining, not a
-    // problem with anybody else.
-    return { kind: "plaintext", blockedBy: [] };
-  }
+  // No key of our own: still blocked, so a caller asks before sending in the clear.
+  if (!self) return { kind: "plaintext", blockedBy: [{ memberId: "", reason: "own-key" }] };
 
   const recipients: { memberId: string; publicKey: Uint8Array }[] = [
     { memberId: self.memberId, publicKey: self.publicKey },

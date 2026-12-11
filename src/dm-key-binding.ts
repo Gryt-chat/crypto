@@ -3,10 +3,12 @@
  * the identity key chose this DM key, not whose identity key it is — pin the thumbprint.
  */
 
+import { x25519 } from "@noble/curves/ed25519.js";
 import { p256 } from "@noble/curves/nist.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import { base64Url, base64UrlDecode } from "./base64";
+import { bindingPopMessage, checkPop, DM_POP_CONTEXT, xeddsaSign, xeddsaVerify } from "./binding-pop";
 import { asIdentityScope, type IdentityScope } from "./scope";
 import { jwkThumbprint } from "./thumbprint";
 
@@ -28,6 +30,8 @@ export interface VerifiedDmKeyBinding {
   scope: IdentityScope;
   /** When it was signed, seconds since the epoch. */
   signedAt: number;
+  /** The DM key signed `sub` and `pop` (XEdDSA) for the member id it was verified for. */
+  proven?: boolean;
 }
 
 /** A platform's ES256 check over the raw message, such as CryptoKit's. Null means it can't answer, and noble does. */
@@ -85,6 +89,8 @@ export async function signDmKeyBinding({
   scope,
   identityPrivateKey,
   identityPublicJwk,
+  serverUserId,
+  dmPrivateKey,
   now = Math.floor(Date.now() / 1000),
 }: {
   dmPublicKey: Uint8Array;
@@ -96,6 +102,9 @@ export async function signDmKeyBinding({
   identityPrivateKey: CryptoKey | ((bytes: Uint8Array) => Promise<Uint8Array>);
   /** Rides in the header, so a verifier that has never seen it can check. */
   identityPublicJwk: JsonWebKey;
+  /** Your member id on this server. With `dmPrivateKey`, adds the proof (`sub`, `pop`). */
+  serverUserId?: string;
+  dmPrivateKey?: Uint8Array;
   now?: number;
 }): Promise<string> {
   const header = {
@@ -103,12 +112,23 @@ export async function signDmKeyBinding({
     typ: "JWT",
     jwk: identityPublicJwk,
   };
-  const payload = {
+  const payload: Record<string, unknown> = {
     iss: BINDING_ISSUER,
     scope,
     dm: base64Url(dmPublicKey),
     iat: now,
   };
+  if ((serverUserId === undefined) !== (dmPrivateKey === undefined)) {
+    throw new Error("A proven DM key binding needs both the member id and the DM key.");
+  }
+  if (serverUserId !== undefined && dmPrivateKey !== undefined) {
+    if (base64Url(x25519.getPublicKey(dmPrivateKey)) !== base64Url(dmPublicKey)) {
+      throw new Error("That private key is not the DM key being bound.");
+    }
+    const message = bindingPopMessage(DM_POP_CONTEXT, scope, serverUserId, jwkThumbprint(identityPublicJwk), now);
+    payload.sub = serverUserId;
+    payload.pop = base64Url(xeddsaSign(dmPrivateKey, message));
+  }
 
   const signingInput = `${base64Url(utf8(JSON.stringify(header)))}.${base64Url(
     utf8(JSON.stringify(payload)),
@@ -130,12 +150,13 @@ export async function signDmKeyBinding({
 }
 
 /**
- * Check a binding, throwing on anything wrong. `expectedScope` is required: without it a
- * binding signed for one server can be replayed by another.
+ * Check a binding, throwing on anything wrong, including a `sub` other than `memberId`.
+ * `expectedScope` stops replay from another server. `proven` needs `memberId`.
  */
 export async function verifyDmKeyBinding(
   binding: string,
   expectedScope: IdentityScope,
+  memberId?: string,
 ): Promise<VerifiedDmKeyBinding> {
   const parts = binding.split(".");
   if (parts.length !== 3) {
@@ -200,10 +221,20 @@ export async function verifyDmKeyBinding(
     );
   }
 
+  const identityThumbprint = jwkThumbprint(jwk as JsonWebKey);
+  const proven = checkPop(
+    payload,
+    DM_POP_CONTEXT,
+    identityThumbprint,
+    (message, signature) => xeddsaVerify(dmPublicKey, message, signature),
+    memberId,
+  );
+
   return {
     dmPublicKey,
-    identityThumbprint: jwkThumbprint(jwk as JsonWebKey),
+    identityThumbprint,
     scope: asIdentityScope(payload.scope as string),
     signedAt: payload.iat,
+    proven,
   };
 }

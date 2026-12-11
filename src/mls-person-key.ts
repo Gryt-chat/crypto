@@ -8,7 +8,7 @@ import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import { base64Url, base64UrlDecode } from "./base64";
-import { bindingPopMessage, checkPop, PERSON_POP_CONTEXT } from "./binding-pop";
+import { bindingPopMessage, checkPop, ed25519VerifyStrict, PERSON_POP_CONTEXT } from "./binding-pop";
 import { es256Valid } from "./dm-key-binding";
 import { asIdentityScope, type IdentityScope } from "./scope";
 import { assertUsableSeed } from "./seed-words";
@@ -157,7 +157,7 @@ export async function verifyPersonKeyBinding(
     payload,
     PERSON_POP_CONTEXT,
     identityThumbprint,
-    (message, signature) => ed25519.verify(signature, message, personPublicKey, { zip215: false }),
+    (message, signature) => ed25519VerifyStrict(personPublicKey, message, signature),
     memberId,
   );
 
