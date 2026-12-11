@@ -266,37 +266,59 @@ const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, p
   assert.equal(trust(true, ["user_phantom"]), false, "a legacy pin was trusted with requireProof");
 }
 
-/* ── two rows proving one key: a conflict on both, used for neither ─────── */
+/* ── two rows proving one key: the older one keeps it ─────────────────────── */
 
 {
   pins = {};
-  const run = (memberId: string, b: { dm: string; person: string }) =>
-    evaluateMemberKeys({ store, scope: SCOPE, ownKey: null, members: [{ serverUserId: memberId, dmKeyBinding: b.dm, personKeyBinding: b.person }], myServerUserId: "me" });
+  const run = (members: [string, { dm: string; person: string }][], now: number) =>
+    evaluateMemberKeys({ store, scope: SCOPE, ownKey: null, members: members.map(([serverUserId, b]) => ({ serverUserId, dmKeyBinding: b.dm, personKeyBinding: b.person })), myServerUserId: "me", now });
   const bob = await bindings();
   const phantom = await bindings({ sub: "user_phantom" });
-  await run("user_bob", bob);
-  const second = await run("user_phantom", phantom);
-  assert.ok(second.user_phantom.decision.kind === "conflict" && second.user_phantom.decision.conflictWith === "user_bob");
-  assert.ok(second.user_phantom.personKey.kind === "conflict" && second.user_phantom.personKey.conflictWith === "user_bob");
-  const first = await run("user_bob", bob);
-  assert.ok(first.user_bob.decision.kind === "conflict", "the row seen first was picked silently");
-  assert.equal(first.user_bob.personKey.kind, "conflict");
-
-  const sealing = decideSealing({ members: [{ memberId: "user_bob", keyState: first.user_bob }], self: { memberId: "me", publicKey: new Uint8Array(32) } });
-  assert.deepEqual(sealing.kind === "plaintext" && sealing.blockedBy, [{ memberId: "user_bob", reason: "conflict" }]);
-
   const cert = { scope: SCOPE, personPublicKey: derivePersonKeyPair(seed(7), SCOPE).publicKey } as Parameters<ReturnType<typeof trustPinnedPersonKeys>>[0];
   const trust = (memberIds: string[], own = seed(3)) =>
     trustPinnedPersonKeys({ store, scope: SCOPE, memberIds, ownPersonKey: derivePersonKeyPair(own, SCOPE).publicKey })(cert);
+
+  // Bob was here first, so a phantom showing up later with his keys is refused and never pinned.
+  await run([["user_bob", bob]], 100);
+  const later = await run([["user_phantom", phantom], ["user_bob", bob]], 200);
+  assert.equal(later.user_phantom.decision.kind, "unusable", "a newer phantom with Bob's key was accepted");
+  assert.equal(later.user_phantom.personKey.kind, "unusable");
+  assert.equal(getPeerPin(store, SCOPE, "user_phantom"), null, "the newer phantom was pinned");
+  assert.equal(later.user_bob.decision.kind, "known", "the older pin lost its key to a newer phantom");
+  assert.equal(later.user_bob.personKey.kind, "known");
+  assert.equal(trust(["user_bob"]), true);
+  assert.equal(trust(["user_phantom"]), false);
+
+  // An older pin from before proofs still wins over a newer proven phantom.
+  pins = {};
+  await run([["user_bob", await bindings({ sub: null })]], 100);
+  const upgraded = await run([["user_phantom", phantom], ["user_bob", bob]], 200);
+  assert.equal(upgraded.user_phantom.decision.kind, "unusable");
+  assert.equal(upgraded.user_bob.decision.kind, "known");
+
+  // Both first seen in one member list: nobody is older, so it's a conflict used for neither.
+  pins = {};
+  const together = await run([["user_bob", bob], ["user_phantom", phantom]], 100);
+  assert.ok(together.user_phantom.decision.kind === "conflict" && together.user_phantom.decision.conflictWith === "user_bob");
+  assert.equal(together.user_phantom.personKey.kind, "conflict");
+  const again = await run([["user_bob", bob], ["user_phantom", phantom]], 200);
+  assert.equal(again.user_bob.decision.kind, "conflict", "the row listed first was picked silently");
+  assert.equal(again.user_bob.personKey.kind, "conflict");
+  const sealing = decideSealing({ members: [{ memberId: "user_bob", keyState: again.user_bob }], self: { memberId: "me", publicKey: new Uint8Array(32) } });
+  assert.deepEqual(sealing.kind === "plaintext" && sealing.blockedBy, [{ memberId: "user_bob", reason: "conflict" }]);
   assert.equal(trust(["user_bob"]), false, "a key proven on two rows was trusted for one");
   assert.equal(trust(["user_phantom"]), false, "a key proven on two rows was trusted for the phantom");
+
+  // Comparing codes never settles it by forgetting the other row: the code doesn't name the member.
+  const bobPin = getPeerPin(store, SCOPE, "user_bob");
+  assert.ok(bobPin && markPeerCompared(store, SCOPE, "user_bob", bobPin));
+  assert.ok(getPeerPin(store, SCOPE, "user_phantom"), "comparing codes forgot another row's pin");
 
   /* ── trust needs exactly one holder ─────────────────────────────────────── */
 
   pins = {};
   const legacy = await bindings({ sub: null });
-  await run("user_bob", legacy);
-  await run("user_twin", legacy);
+  await run([["user_bob", legacy], ["user_twin", legacy]], 300);
   assert.equal(trust(["user_bob"]), true);
   assert.equal(trust(["user_bob", "user_bob"]), true, "a member listed twice counted as two");
   assert.equal(trust(["user_bob", "user_twin"]), false, "a key pinned for two listed members was trusted");
@@ -304,4 +326,4 @@ const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, p
   assert.equal(trust([], seed(7)), true);
 }
 
-console.log("binding-pop: the vectors hold, a binding proves its key for its member only, copies and downgrades are refused, requireProof trusts proven pins only, and trust needs exactly one holder, a key proven on two rows is a conflict, and verification is cofactorless");
+console.log("binding-pop: the vectors hold, a binding proves its key for its member only, copies and downgrades are refused, requireProof trusts proven pins only, and trust needs exactly one holder, the row that held a key first keeps it, and verification is cofactorless");

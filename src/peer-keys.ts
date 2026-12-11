@@ -97,7 +97,28 @@ export function provenForAnother(
   return found ? found[0].slice(scope.length + 1) : null;
 }
 
-const CONFLICT = "Another member here proved this same key, so it's used for neither until somebody compares codes.";
+const CONFLICT = "Another member here proved this same key at the same time, so it's used for neither.";
+const SEEN_FIRST = "Another member here proved this key first, so it stays theirs.";
+
+/**
+ * How a proven key stands against other members pinned with it. The row that has held it longest wins and
+ * a newer claim is refused; rows first seen in the same pass (`now`) are a conflict, used for neither.
+ */
+function againstOthers(store: PeerPinStore, scope: IdentityScope, memberId: string, field: "dm" | "person", key: string, now: number) {
+  const since = (pin: PeerPin | undefined) => ((field === "dm" ? pin?.dmPublicKey : pin?.personPublicKey) === key ? pin?.firstSeenAt : undefined);
+  const own = pinKey(scope, memberId);
+  const pins = store.read();
+  const mine = since(pins[own]) ?? now;
+  // Legacy holders count too, so the answer doesn't depend on which row is evaluated first.
+  const others = Object.entries(pins)
+    .filter(([id, pin]) => id !== own && id.startsWith(`${scope} `) && since(pin) !== undefined)
+    .map(([id, pin]) => ({ id: id.slice(scope.length + 1), at: since(pin) as number }))
+    .sort((a, b) => a.at - b.at);
+  const oldest = others[0];
+  if (!oldest || mine < oldest.at) return null;
+  if (mine > oldest.at) return { kind: "unusable" as const, reason: SEEN_FIRST };
+  return { kind: "conflict" as const, reason: CONFLICT, conflictWith: oldest.id };
+}
 
 export function listPeerPins(store: PeerPinStore): Record<string, PeerPin> {
   return store.read();
@@ -216,7 +237,10 @@ export async function evaluatePeerKey({
   scope,
   memberId,
   binding,
+  now = Date.now(),
 }: {
+  /** When this member list is evaluated; rows first seen in the same pass share it. */
+  now?: number;
   /** Where pins live. See {@link PeerPinStore}. */
   store: PeerPinStore;
   scope: IdentityScope;
@@ -239,8 +263,8 @@ export async function evaluatePeerKey({
   const pin = getPeerPin(store, scope, memberId);
   const refused = verified.proven ? null : legacyRefusal(store, scope, memberId, pin?.dmProvenAt, "dm", base64Url(verified.dmPublicKey));
   if (refused) return { kind: "unusable", reason: refused };
-  const conflictWith = verified.proven ? provenForAnother(store, scope, memberId, "dm", base64Url(verified.dmPublicKey)) : null;
-  if (conflictWith) return { kind: "conflict", reason: CONFLICT, conflictWith, verified };
+  const against = verified.proven ? againstOthers(store, scope, memberId, "dm", base64Url(verified.dmPublicKey), now) : null;
+  if (against) return against.kind === "conflict" ? { ...against, verified } : against;
   if (!pin) return { kind: "first", verified };
 
   const changedIdentity = pin.thumbprint !== verified.identityThumbprint;
@@ -294,7 +318,10 @@ export async function evaluatePersonKey({
   scope,
   memberId,
   binding,
+  now = Date.now(),
 }: {
+  /** As for `evaluatePeerKey`. */
+  now?: number;
   store: PeerPinStore;
   scope: IdentityScope;
   memberId: string;
@@ -313,8 +340,8 @@ export async function evaluatePersonKey({
   const presented = base64Url(verified.personPublicKey);
   const refused = verified.proven ? null : legacyRefusal(store, scope, memberId, pin?.personProvenAt, "person", presented);
   if (refused) return { kind: "unusable", reason: refused };
-  const conflictWith = verified.proven ? provenForAnother(store, scope, memberId, "person", presented) : null;
-  if (conflictWith) return { kind: "conflict", reason: CONFLICT, conflictWith, verified };
+  const against = verified.proven ? againstOthers(store, scope, memberId, "person", presented, now) : null;
+  if (against) return against.kind === "conflict" ? { ...against, verified } : against;
   if (!pin) return { kind: "unpinned", verified };
 
   const changedIdentity = pin.thumbprint !== verified.identityThumbprint;

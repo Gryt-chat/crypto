@@ -42,7 +42,10 @@ export async function evaluateMemberKeys({
   ownPersonKey = null,
   members,
   myServerUserId,
+  now = Date.now(),
 }: {
+  /** One time for the whole list, so rows first seen together are a conflict rather than first-come. */
+  now?: number;
   /** Where pins live. See `PeerPinStore` — this package does not decide. */
   store: PeerPinStore;
   scope: IdentityScope;
@@ -70,6 +73,7 @@ export async function evaluateMemberKeys({
       scope,
       memberId: member.serverUserId,
       binding: member.dmKeyBinding,
+      now,
     });
 
     // `known` too when it now proves a pin recorded before proofs: same keys, so nothing else moves.
@@ -77,7 +81,7 @@ export async function evaluateMemberKeys({
     // A conflict is recorded too, so the row it conflicts with sees it and neither is used.
     const conflictFirst = decision.kind === "conflict" && !getPeerPin(store, scope, member.serverUserId);
     if ((decision.kind === "first" || upgrade || conflictFirst) && !isSelf) {
-      pinPeerKey(store, scope, member.serverUserId, decision.verified);
+      pinPeerKey(store, scope, member.serverUserId, decision.verified, now);
     }
 
     const personKey = await evaluatePersonKey({
@@ -85,12 +89,13 @@ export async function evaluateMemberKeys({
       scope,
       memberId: member.serverUserId,
       binding: member.personKeyBinding,
+      now,
     });
     // Not while the DM key is in dispute: a person key would let MLS go ahead where sealing won't.
     const personUpgrade = personKey.kind === "known" && personKey.verified.proven && personKey.pin.personProvenAt === undefined;
     const recordPerson = personKey.kind === "first" || personUpgrade || personKey.kind === "conflict";
     if (recordPerson && !isSelf && (decision.kind === "first" || decision.kind === "known" || decision.kind === "conflict")) {
-      pinPersonKey(store, scope, member.serverUserId, personKey.verified);
+      pinPersonKey(store, scope, member.serverUserId, personKey.verified, now);
     }
 
     const state: MemberKeyState = { decision, isSelf, personKey };
