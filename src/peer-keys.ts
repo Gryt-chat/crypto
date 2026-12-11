@@ -51,7 +51,7 @@ export type PeerKeyDecision =
    * Something arrived and did not check out. Not the same as a changed key —
    * this is broken rather than plausible, and it never becomes a pin.
    */
-  | { kind: "unusable"; reason: string }
+  | { kind: "unusable"; reason: string; /** Who held this key first, when that is why. */ heldBy?: string }
   /** Proven, but another pinned row here proved the same key. Neither is used; warn about both. */
   | { kind: "conflict"; reason: string; conflictWith: string; verified: VerifiedDmKeyBinding }
   /** Nobody pinned yet. The caller pins this and carries on. */
@@ -116,7 +116,7 @@ function againstOthers(store: PeerPinStore, scope: IdentityScope, memberId: stri
     .sort((a, b) => a.at - b.at);
   const oldest = others[0];
   if (!oldest || mine < oldest.at) return null;
-  if (mine > oldest.at) return { kind: "unusable" as const, reason: SEEN_FIRST };
+  if (mine > oldest.at) return { kind: "unusable" as const, reason: SEEN_FIRST, heldBy: oldest.id };
   return { kind: "conflict" as const, reason: CONFLICT, conflictWith: oldest.id };
 }
 
@@ -295,7 +295,7 @@ export type PersonKeyDecision =
   /** They have published no person key. */
   | { kind: "none" }
   /** A binding that doesn't check out. It never becomes part of a pin. */
-  | { kind: "unusable"; reason: string }
+  | { kind: "unusable"; reason: string; /** Who held this key first, when that is why. */ heldBy?: string }
   /** Proven, but another pinned row here proved the same person key. Like the DM key's `conflict`. */
   | { kind: "conflict"; reason: string; conflictWith: string; verified: VerifiedPersonKeyBinding }
   /** No pin for this member yet, so nothing to check who signed it against. Pin the DM key first. */

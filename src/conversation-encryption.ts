@@ -24,7 +24,7 @@ export type SealDecision =
   | {
       kind: "plaintext";
       /** Why, per member, so a composer can name them. `own-key` is this device, with an empty `memberId`. */
-      blockedBy: { memberId: string; reason: "no-key" | "changed" | "unusable" | "own-key" | "conflict" }[];
+      blockedBy: { memberId: string; reason: "no-key" | "changed" | "unusable" | "own-key" | "conflict" | "claimed" }[];
     };
 
 /**
@@ -46,7 +46,7 @@ export function decideSealing({
   const recipients: { memberId: string; publicKey: Uint8Array }[] = [
     { memberId: self.memberId, publicKey: self.publicKey },
   ];
-  const blockedBy: { memberId: string; reason: "no-key" | "changed" | "unusable" | "conflict" }[] = [];
+  const blockedBy: { memberId: string; reason: "no-key" | "changed" | "unusable" | "conflict" | "claimed" }[] = [];
 
   for (const member of members) {
     const decision = member.keyState?.decision;
@@ -56,7 +56,7 @@ export function decideSealing({
       continue;
     }
     if (decision.kind === "unusable") {
-      blockedBy.push({ memberId: member.memberId, reason: "unusable" });
+      blockedBy.push({ memberId: member.memberId, reason: decision.heldBy ? "claimed" : "unusable" });
       continue;
     }
     if (decision.kind === "conflict") {

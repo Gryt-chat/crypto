@@ -282,6 +282,9 @@ const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, p
   await run([["user_bob", bob]], 100);
   const later = await run([["user_phantom", phantom], ["user_bob", bob]], 200);
   assert.equal(later.user_phantom.decision.kind, "unusable", "a newer phantom with Bob's key was accepted");
+  assert.equal(later.user_phantom.decision.kind === "unusable" && later.user_phantom.decision.heldBy, "user_bob");
+  const refused = decideSealing({ members: [{ memberId: "user_phantom", keyState: later.user_phantom }], self: { memberId: "me", publicKey: new Uint8Array(32) } });
+  assert.deepEqual(refused.kind === "plaintext" && refused.blockedBy, [{ memberId: "user_phantom", reason: "claimed" }]);
   assert.equal(later.user_phantom.personKey.kind, "unusable");
   assert.equal(getPeerPin(store, SCOPE, "user_phantom"), null, "the newer phantom was pinned");
   assert.equal(later.user_bob.decision.kind, "known", "the older pin lost its key to a newer phantom");
