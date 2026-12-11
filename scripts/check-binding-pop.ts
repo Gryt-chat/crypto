@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 
-import { ed25519, x25519 } from "@noble/curves/ed25519.js";
+import { ED25519_TORSION_SUBGROUP, ed25519, x25519 } from "@noble/curves/ed25519.js";
+import { sha512 } from "@noble/hashes/sha2.js";
 import { p256 } from "@noble/curves/nist.js";
 
 import {
@@ -14,6 +15,7 @@ import {
   deriveDmKeyPair,
   derivePersonKeyPair,
   DM_POP_CONTEXT,
+  ed25519VerifyStrict,
   evaluateMemberKeys,
   evaluatePeerKey,
   evaluatePersonKey,
@@ -84,6 +86,46 @@ const seed = (n: number) => Uint8Array.from({ length: 32 }, (_, i) => (i * n + n
   assert.throws(() => bindingPopMessage(DM_POP_CONTEXT, SCOPE, "", "t", 1), /empty/);
   assert.throws(() => bindingPopMessage(DM_POP_CONTEXT, SCOPE, "u", "t".repeat(256), 1), /too long/);
   assert.throws(() => bindingPopMessage(DM_POP_CONTEXT, SCOPE, "u", "t", 1.5), /whole number/);
+}
+
+/* ── verification is cofactorless and strict, like GrytRS's verify_strict ──── */
+
+{
+  const { Point } = ed25519;
+  const leInt = (b: Uint8Array) => BigInt(`0x${hex(Uint8Array.from(b).reverse()) || "0"}`);
+  const message = Uint8Array.of(1, 2, 3);
+  const torsion = Point.fromHex(ED25519_TORSION_SUBGROUP[1]);
+  // R carries a small-order part: a cofactored check takes it, a cofactorless one must not.
+  const forge = (scalar: bigint, publicKey: Uint8Array) => {
+    const r = 123456789n;
+    const R = Point.BASE.multiply(r).add(torsion).toBytes();
+    const k = Point.Fn.create(leInt(sha512(new Uint8Array([...R, ...publicKey, ...message]))));
+    return new Uint8Array([...R, ...Point.Fn.toBytes(Point.Fn.add(r, Point.Fn.mul(k, scalar)))]);
+  };
+
+  const person = ed25519.utils.getExtendedPublicKey(derivePersonKeyPair(seed(7), SCOPE).privateKey);
+  const forged = forge(person.scalar, person.pointBytes);
+  assert.equal(ed25519.verify(forged, message, person.pointBytes, { zip215: false }), true, "the fixture no longer exercises the cofactor");
+  assert.equal(ed25519VerifyStrict(person.pointBytes, message, forged), false, "a torsion component in R was accepted");
+
+  const dm = deriveDmKeyPair(seed(7), SCOPE);
+  const clamped = Uint8Array.from(dm.privateKey);
+  clamped[0] &= 248;
+  clamped[31] = (clamped[31] & 127) | 64;
+  const E = Point.BASE.multiply(Point.Fn.create(leInt(clamped)));
+  const negative = (E.toBytes()[31] & 0x80) !== 0;
+  const a = negative ? Point.Fn.neg(Point.Fn.create(leInt(clamped))) : Point.Fn.create(leInt(clamped));
+  const edwards = (negative ? E.negate() : E).toBytes();
+  assert.equal(xeddsaVerify(dm.publicKey, message, forge(a, edwards)), false, "XEdDSA took a torsion component in R");
+
+  const good = ed25519.sign(message, derivePersonKeyPair(seed(7), SCOPE).privateKey);
+  assert.ok(ed25519VerifyStrict(person.pointBytes, message, good));
+  const bigS = Point.Fn.toBytes(0n);
+  const sPlusL = leInt(good.subarray(32)) + Point.Fn.ORDER;
+  for (let i = 0; i < 32; i++) bigS[i] = Number((sPlusL >> BigInt(8 * i)) & 0xffn);
+  assert.equal(ed25519VerifyStrict(person.pointBytes, message, new Uint8Array([...good.subarray(0, 32), ...bigS])), false, "S + L was accepted");
+  const smallR = new Uint8Array([...Point.fromHex(ED25519_TORSION_SUBGROUP[1]).toBytes(), ...good.subarray(32)]);
+  assert.equal(ed25519VerifyStrict(person.pointBytes, message, smallR), false, "a small-order R was accepted");
 }
 
 /* ── v2 bindings verify for their member only ─────────────────────────────── */
@@ -243,4 +285,4 @@ const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, p
   assert.equal(trust([], seed(7)), true);
 }
 
-console.log("binding-pop: the vectors hold, a binding proves its key for its member only, copies and downgrades are refused, requireProof trusts proven pins only, and trust needs exactly one holder");
+console.log("binding-pop: the vectors hold, a binding proves its key for its member only, copies and downgrades are refused, requireProof trusts proven pins only, and trust needs exactly one holder, and verification is cofactorless");

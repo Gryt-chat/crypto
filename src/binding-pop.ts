@@ -76,17 +76,35 @@ export function xeddsaSign(x25519PrivateKey: Uint8Array, message: Uint8Array, ra
   return concat(R, Fn.toBytes(Fn.add(r, Fn.mul(h, a))));
 }
 
-/** The X25519 key's Edwards form with the sign bit clear, then strict RFC 8032 verification. */
+/**
+ * Ed25519, cofactorless and strict like dalek's `verify_strict`: canonical S, no small-order A or R,
+ * and sB - kA has to encode to R's exact bytes. Noble's own check is cofactored, so GrytRS would differ.
+ */
+export function ed25519VerifyStrict(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean {
+  if (publicKey.length !== 32 || signature.length !== 64) return false;
+  const rBytes = signature.subarray(0, 32);
+  const s = leToInt(signature.subarray(32));
+  if (s >= Fn.ORDER) return false;
+  let A, R;
+  try {
+    A = Point.fromBytes(publicKey, false);
+    R = Point.fromBytes(rBytes, false);
+  } catch {
+    return false;
+  }
+  if (A.isSmallOrder() || R.isSmallOrder()) return false;
+  const k = Fn.create(leToInt(sha512(concat(rBytes, publicKey, message))));
+  const check = Point.BASE.multiplyUnsafe(s).subtract(A.multiplyUnsafe(k)).toBytes();
+  return check.every((byte, i) => byte === rBytes[i]);
+}
+
+/** The X25519 key's Edwards form with the sign bit clear, then `ed25519VerifyStrict`. */
 export function xeddsaVerify(x25519PublicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean {
   if (x25519PublicKey.length !== 32 || signature.length !== 64) return false;
   const u = leToInt(x25519PublicKey);
   if (u >= Fp.ORDER || u === Fp.ORDER - 1n) return false;
   const y = Fp.div(Fp.sub(u, 1n), Fp.add(u, 1n));
-  try {
-    return ed25519.verify(signature, message, Fp.toBytes(y), { zip215: false });
-  } catch {
-    return false;
-  }
+  return ed25519VerifyStrict(Fp.toBytes(y), message, signature);
 }
 
 /**
