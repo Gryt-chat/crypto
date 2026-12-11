@@ -38,7 +38,9 @@ export interface PeerPin {
    * moves; kept when a person key is first recorded, since the compared identity signed it.
    */
   comparedAt?: number;
-  /** When the person key first proved itself for this member (GRYT-2689). Dropped along with `personPublicKey`. */
+  /** When the DM key first proved itself for this member (GRYT-2692). A later legacy binding is refused. */
+  dmProvenAt?: number;
+  /** The same for the person key (GRYT-2689). Dropped along with `personPublicKey`. */
   personProvenAt?: number;
 }
 
@@ -79,14 +81,16 @@ function provenForAnother(
   store: PeerPinStore,
   scope: IdentityScope,
   memberId: string,
+  field: "dm" | "person",
   key: string,
 ): boolean {
   const own = pinKey(scope, memberId);
   return Object.entries(store.read()).some(([id, pin]) =>
     id !== own &&
     id.startsWith(`${scope} `) &&
-    pin.personPublicKey === key &&
-    pin.personProvenAt !== undefined,
+    (field === "dm"
+      ? pin.dmPublicKey === key && pin.dmProvenAt !== undefined
+      : pin.personPublicKey === key && pin.personProvenAt !== undefined),
   );
 }
 
@@ -132,6 +136,8 @@ export function pinPeerKey(
     // against keys nobody compared is worse than one that never said it.
     comparedAt: sameKeys ? existing?.comparedAt : undefined,
   };
+  const dmProvenAt = sameKeys ? existing?.dmProvenAt : undefined;
+  if (verified.proven || dmProvenAt !== undefined) pin.dmProvenAt = dmProvenAt ?? now;
   // A deliberate re-pin starts the person key over too; the next binding is recorded fresh.
   if (sameKeys && existing?.personPublicKey) {
     pin.personPublicKey = existing.personPublicKey;
@@ -217,7 +223,7 @@ export async function evaluatePeerKey({
 
   let verified: VerifiedDmKeyBinding;
   try {
-    verified = await verifyDmKeyBinding(binding, scope);
+    verified = await verifyDmKeyBinding(binding, scope, memberId);
   } catch (error) {
     return {
       kind: "unusable",
@@ -226,6 +232,8 @@ export async function evaluatePeerKey({
   }
 
   const pin = getPeerPin(store, scope, memberId);
+  const refused = verified.proven ? null : legacyRefusal(store, scope, memberId, pin?.dmProvenAt, "dm", base64Url(verified.dmPublicKey));
+  if (refused) return { kind: "unusable", reason: refused };
   if (!pin) return { kind: "first", verified };
 
   const changedIdentity = pin.thumbprint !== verified.identityThumbprint;
@@ -238,16 +246,17 @@ export async function evaluatePeerKey({
   return { kind: "known", verified, pin };
 }
 
-/** Why a legacy binding is refused (GRYT-2689), or null when it's still accepted. */
+/** Why a legacy binding is refused (GRYT-2689, GRYT-2692), or null when it's still accepted. */
 function legacyRefusal(
   store: PeerPinStore,
   scope: IdentityScope,
   memberId: string,
   provenAt: number | undefined,
+  field: "dm" | "person",
   key: string,
 ): string | null {
   if (provenAt !== undefined) return "This member proved this key before, and this binding doesn't.";
-  if (provenForAnother(store, scope, memberId, key)) return "Another member here has proved this key as theirs.";
+  if (provenForAnother(store, scope, memberId, field, key)) return "Another member here has proved this key as theirs.";
   return null;
 }
 
@@ -293,7 +302,7 @@ export async function evaluatePersonKey({
 
   const pin = getPeerPin(store, scope, memberId);
   const presented = base64Url(verified.personPublicKey);
-  const refused = verified.proven ? null : legacyRefusal(store, scope, memberId, pin?.personProvenAt, presented);
+  const refused = verified.proven ? null : legacyRefusal(store, scope, memberId, pin?.personProvenAt, "person", presented);
   if (refused) return { kind: "unusable", reason: refused };
   if (!pin) return { kind: "unpinned", verified };
 

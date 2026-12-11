@@ -1,11 +1,19 @@
 /**
- * Proof of possession for the key bindings (GRYT-2689): the bound key itself
+ * Proof of possession for the two key bindings (GRYT-2689, GRYT-2692): the bound key itself
  * signs which member, server and identity it belongs to. Byte layout is shared with GrytRS.
  */
 
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { sha512 } from "@noble/hashes/sha2.js";
+import { randomBytes } from "@noble/hashes/utils.js";
+
 import { base64UrlDecode } from "./base64";
 
+const { Point } = ed25519;
+const { Fp, Fn } = Point;
+
 export const PERSON_POP_CONTEXT = "gryt-mls-person-pop-v1";
+export const DM_POP_CONTEXT = "gryt-dm-key-pop-v1";
 
 function concat(...parts: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
@@ -36,6 +44,49 @@ export function bindingPopMessage(context: string, scope: string, sub: string, t
     prefixed(thumbprint, 1, "thumbprint"),
     time,
   );
+}
+
+function leToInt(bytes: Uint8Array): bigint {
+  let n = 0n;
+  for (let i = bytes.length - 1; i >= 0; i--) n = (n << 8n) | BigInt(bytes[i]);
+  return n;
+}
+
+/** The spec's hash1 prefix: 2^256 - 2, little-endian. */
+const HASH1_PREFIX = Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? 0xfe : 0xff));
+
+/**
+ * XEdDSA (signal.org/docs/specifications/xeddsa): an Ed25519 signature made with an X25519 key.
+ * `random` is the spec's Z; only test vectors fix it.
+ */
+export function xeddsaSign(x25519PrivateKey: Uint8Array, message: Uint8Array, random: Uint8Array = randomBytes(64)): Uint8Array {
+  if (x25519PrivateKey.length !== 32 || random.length !== 64) throw new Error("XEdDSA takes a 32-byte key and 64 random bytes.");
+  const clamped = Uint8Array.from(x25519PrivateKey);
+  clamped[0] &= 248;
+  clamped[31] &= 127;
+  clamped[31] |= 64;
+  const k = Fn.create(leToInt(clamped));
+  const publicKey = Point.BASE.multiply(k).toBytes();
+  const a = publicKey[31] & 0x80 ? Fn.neg(k) : k;
+  publicKey[31] &= 0x7f;
+
+  const r = Fn.create(leToInt(sha512(concat(HASH1_PREFIX, Fn.toBytes(a), message, random))));
+  const R = Point.BASE.multiply(r).toBytes();
+  const h = Fn.create(leToInt(sha512(concat(R, publicKey, message))));
+  return concat(R, Fn.toBytes(Fn.add(r, Fn.mul(h, a))));
+}
+
+/** The X25519 key's Edwards form with the sign bit clear, then strict RFC 8032 verification. */
+export function xeddsaVerify(x25519PublicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean {
+  if (x25519PublicKey.length !== 32 || signature.length !== 64) return false;
+  const u = leToInt(x25519PublicKey);
+  if (u >= Fp.ORDER || u === Fp.ORDER - 1n) return false;
+  const y = Fp.div(Fp.sub(u, 1n), Fp.add(u, 1n));
+  try {
+    return ed25519.verify(signature, message, Fp.toBytes(y), { zip215: false });
+  } catch {
+    return false;
+  }
 }
 
 /**
