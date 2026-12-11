@@ -32,6 +32,8 @@ export interface VerifiedDmKeyBinding {
   signedAt: number;
   /** The DM key signed `sub` and `pop` (XEdDSA) for the member id it was verified for. */
   proven?: boolean;
+  /** With `proven`: the member id this key says it moved from here. */
+  prev?: string;
 }
 
 /** A platform's ES256 check over the raw message, such as CryptoKit's. Null means it can't answer, and noble does. */
@@ -91,6 +93,7 @@ export async function signDmKeyBinding({
   identityPublicJwk,
   serverUserId,
   dmPrivateKey,
+  previousServerUserId,
   now = Math.floor(Date.now() / 1000),
 }: {
   dmPublicKey: Uint8Array;
@@ -105,6 +108,8 @@ export async function signDmKeyBinding({
   /** Your member id on this server. With `dmPrivateKey`, adds the proof (`sub`, `pop`). */
   serverUserId?: string;
   dmPrivateKey?: Uint8Array;
+  /** The member id this key moved from here, signed into the proof so only the key holder can say so. */
+  previousServerUserId?: string;
   now?: number;
 }): Promise<string> {
   const header = {
@@ -125,8 +130,9 @@ export async function signDmKeyBinding({
     if (base64Url(x25519.getPublicKey(dmPrivateKey)) !== base64Url(dmPublicKey)) {
       throw new Error("That private key is not the DM key being bound.");
     }
-    const message = bindingPopMessage(DM_POP_CONTEXT, scope, serverUserId, jwkThumbprint(identityPublicJwk), now);
+    const message = bindingPopMessage(DM_POP_CONTEXT, scope, serverUserId, jwkThumbprint(identityPublicJwk), now, previousServerUserId);
     payload.sub = serverUserId;
+    if (previousServerUserId !== undefined) payload.prev = previousServerUserId;
     payload.pop = base64Url(xeddsaSign(dmPrivateKey, message));
   }
 
@@ -236,5 +242,6 @@ export async function verifyDmKeyBinding(
     scope: asIdentityScope(payload.scope as string),
     signedAt: payload.iat,
     proven,
+    ...(proven && typeof payload.prev === "string" ? { prev: payload.prev } : {}),
   };
 }

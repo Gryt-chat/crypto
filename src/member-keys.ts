@@ -8,6 +8,7 @@ import {
   evaluatePeerKey,
   evaluatePersonKey,
   getPeerPin,
+  movePeerPin,
   type PeerKeyDecision,
   type PeerPinStore,
   type PersonKeyDecision,
@@ -80,6 +81,7 @@ export async function evaluateMemberKeys({
     const upgrade = decision.kind === "known" && decision.verified.proven && decision.pin.dmProvenAt === undefined;
     // A conflict is recorded too, so the row it conflicts with sees it and neither is used.
     const conflictFirst = decision.kind === "conflict" && !getPeerPin(store, scope, member.serverUserId);
+    if (decision.kind === "first" && decision.movedFrom && !isSelf) movePeerPin(store, scope, decision.movedFrom, member.serverUserId);
     if ((decision.kind === "first" || upgrade || conflictFirst) && !isSelf) {
       pinPeerKey(store, scope, member.serverUserId, decision.verified, now);
     }
