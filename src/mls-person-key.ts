@@ -35,6 +35,8 @@ export interface VerifiedPersonKeyBinding {
   signedAt: number;
   /** The person key signed `sub` and `pop` for the member id it was verified for. */
   proven?: boolean;
+  /** With `proven`: the member id this key says it moved from here. */
+  prev?: string;
 }
 
 function utf8(value: string): Uint8Array<ArrayBuffer> {
@@ -56,6 +58,7 @@ export async function signPersonKeyBinding({
   identityPublicJwk,
   serverUserId,
   personPrivateKey,
+  previousServerUserId,
   now = Math.floor(Date.now() / 1000),
 }: {
   personPublicKey: Uint8Array;
@@ -66,6 +69,8 @@ export async function signPersonKeyBinding({
   /** Your member id on this server. With `personPrivateKey`, adds the proof (`sub`, `pop`). */
   serverUserId?: string;
   personPrivateKey?: Uint8Array;
+  /** The member id this key moved from here, signed into the proof so only the key holder can say so. */
+  previousServerUserId?: string;
   now?: number;
 }): Promise<string> {
   if (personPublicKey.length !== 32) throw new Error("A person key is 32 bytes.");
@@ -78,8 +83,9 @@ export async function signPersonKeyBinding({
     if (base64Url(ed25519.getPublicKey(personPrivateKey)) !== base64Url(personPublicKey)) {
       throw new Error("That private key is not the person key being bound.");
     }
-    const message = bindingPopMessage(PERSON_POP_CONTEXT, scope, serverUserId, jwkThumbprint(identityPublicJwk), now);
+    const message = bindingPopMessage(PERSON_POP_CONTEXT, scope, serverUserId, jwkThumbprint(identityPublicJwk), now, previousServerUserId);
     payload.sub = serverUserId;
+    if (previousServerUserId !== undefined) payload.prev = previousServerUserId;
     payload.pop = base64Url(ed25519.sign(message, personPrivateKey));
   }
   const signingInput = `${base64Url(utf8(JSON.stringify(header)))}.${base64Url(
@@ -167,5 +173,6 @@ export async function verifyPersonKeyBinding(
     scope: asIdentityScope(payload.scope as string),
     signedAt: payload.iat,
     proven,
+    ...(proven && typeof payload.prev === "string" ? { prev: payload.prev } : {}),
   };
 }

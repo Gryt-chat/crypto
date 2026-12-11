@@ -54,8 +54,8 @@ export type PeerKeyDecision =
   | { kind: "unusable"; reason: string; /** Who held this key first, when that is why. */ heldBy?: string }
   /** Proven, but another pinned row here proved the same key. Neither is used; warn about both. */
   | { kind: "conflict"; reason: string; conflictWith: string; verified: VerifiedDmKeyBinding }
-  /** Nobody pinned yet. The caller pins this and carries on. */
-  | { kind: "first"; verified: VerifiedDmKeyBinding }
+  /** Nobody pinned yet. The caller pins this and carries on; with `movedFrom`, by moving that member's pin here. */
+  | { kind: "first"; verified: VerifiedDmKeyBinding; movedFrom?: string }
   /** The same person and the same keys as last time. */
   | { kind: "known"; verified: VerifiedDmKeyBinding; pin: PeerPin }
   /**
@@ -106,12 +106,13 @@ const SEEN_FIRST = "Another member here proved this key first, so it stays their
  */
 function againstOthers(store: PeerPinStore, scope: IdentityScope, memberId: string, field: "dm" | "person", key: string, now: number) {
   const since = (pin: PeerPin | undefined) => ((field === "dm" ? pin?.dmPublicKey : pin?.personPublicKey) === key ? pin?.firstSeenAt : undefined);
+  const proven = (pin: PeerPin) => (field === "dm" ? pin.dmProvenAt : pin.personProvenAt) !== undefined;
   const own = pinKey(scope, memberId);
   const pins = store.read();
   const mine = since(pins[own]) ?? now;
-  // Legacy holders count too, so the answer doesn't depend on which row is evaluated first.
+  // Only proven holders count: a proven claim outranks a legacy pin, however old.
   const others = Object.entries(pins)
-    .filter(([id, pin]) => id !== own && id.startsWith(`${scope} `) && since(pin) !== undefined)
+    .filter(([id, pin]) => id !== own && id.startsWith(`${scope} `) && since(pin) !== undefined && proven(pin))
     .map(([id, pin]) => ({ id: id.slice(scope.length + 1), at: since(pin) as number }))
     .sort((a, b) => a.at - b.at);
   const oldest = others[0];
@@ -204,6 +205,16 @@ export function markPeerCompared(
   return true;
 }
 
+/** Move a member's pin to the row they moved to, keeping when it was first seen, proven and compared. */
+export function movePeerPin(store: PeerPinStore, scope: IdentityScope, from: string, to: string): void {
+  const pins = store.read();
+  const pin = pins[pinKey(scope, from)];
+  if (!pin) return;
+  pins[pinKey(scope, to)] = pin;
+  delete pins[pinKey(scope, from)];
+  store.write(pins);
+}
+
 /** Forget one, which is what accepting a change amounts to before re-pinning. */
 export function forgetPeerPin(
   store: PeerPinStore,
@@ -263,6 +274,11 @@ export async function evaluatePeerKey({
   const pin = getPeerPin(store, scope, memberId);
   const refused = verified.proven ? null : legacyRefusal(store, scope, memberId, pin?.dmProvenAt, "dm", base64Url(verified.dmPublicKey));
   if (refused) return { kind: "unusable", reason: refused };
+  const moved = !pin && verified.proven && verified.prev !== undefined && verified.prev !== memberId ? getPeerPin(store, scope, verified.prev) : null;
+  // The key holder signed `prev`: their pin moves here rather than reading as a claim on it.
+  if (moved && moved.thumbprint === verified.identityThumbprint && moved.dmPublicKey === base64Url(verified.dmPublicKey)) {
+    return { kind: "first", verified, movedFrom: verified.prev };
+  }
   const against = verified.proven ? againstOthers(store, scope, memberId, "dm", base64Url(verified.dmPublicKey), now) : null;
   if (against) return against.kind === "conflict" ? { ...against, verified } : against;
   if (!pin) return { kind: "first", verified };

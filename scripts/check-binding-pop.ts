@@ -72,6 +72,21 @@ const seed = (n: number) => Uint8Array.from({ length: 32 }, (_, i) => (i * n + n
   );
   assert.ok(xeddsaVerify(dm.publicKey, dmMessage, dmPop));
   assert.ok(!xeddsaVerify(dm.publicKey, personMessage, dmPop), "an XEdDSA signature passed over other bytes");
+
+  // With `prev`, u16BE length and its bytes follow the time; without it the bytes above are unchanged.
+  const prevTail = `${tail}000a757365725f6775657374`;
+  const personMoved = bindingPopMessage(PERSON_POP_CONTEXT, SCOPE, "user_bob", thumbprint, 1765400000, "user_guest");
+  const dmMoved = bindingPopMessage(DM_POP_CONTEXT, SCOPE, "user_bob", thumbprint, 1765400000, "user_guest");
+  assert.equal(hex(personMoved), `677279742d6d6c732d706572736f6e2d706f702d7631${prevTail}`);
+  assert.equal(hex(dmMoved), `677279742d646d2d6b65792d706f702d7631${prevTail}`);
+  assert.equal(
+    hex(ed25519.sign(personMoved, person.privateKey)),
+    "490cef82a5db94ae9f615973e7a404df3bd41aa4fd2514ac44be46a5c6f6186deea421a264310fa0b99daa354215a0d37f123746a41ef76c50fb68f2cda22a0d",
+  );
+  assert.equal(
+    hex(xeddsaSign(dm.privateKey, dmMoved, Z)),
+    "45fc0925007d7a1d0cf1bccf26cec9f77090c6abb40995c62e1dc2780477fe104d5b0adbdf8ca8c8159fe5e82e8fd48d0e1d4bb469c93e7297705da285f09e00",
+  );
 }
 
 /* ── XEdDSA round trips, both signs of the Edwards key, and refuses the wrong key ── */
@@ -142,9 +157,9 @@ async function identity() {
 const bob = await identity();
 const mallory = await identity();
 
-const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, personKey = derivePersonKeyPair(seed(s), SCOPE) } = {}) => {
+const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, personKey = derivePersonKeyPair(seed(s), SCOPE), prev = undefined as string | undefined } = {}) => {
   const dm = deriveDmKeyPair(seed(s), SCOPE);
-  const proof = sub === null ? {} : { serverUserId: sub };
+  const proof = sub === null ? {} : { serverUserId: sub, ...(prev === undefined ? {} : { previousServerUserId: prev }) };
   return {
     dm: await signDmKeyBinding({
       dmPublicKey: dm.publicKey,
@@ -292,12 +307,16 @@ const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, p
   assert.equal(trust(["user_bob"]), true);
   assert.equal(trust(["user_phantom"]), false);
 
-  // An older pin from before proofs still wins over a newer proven phantom.
+  // Bob's own pin from before proofs counts for his age once he proves it, so a proven phantom loses.
   pins = {};
   await run([["user_bob", await bindings({ sub: null })]], 100);
   const upgraded = await run([["user_phantom", phantom], ["user_bob", bob]], 200);
-  assert.equal(upgraded.user_phantom.decision.kind, "unusable");
   assert.equal(upgraded.user_bob.decision.kind, "known");
+  const settled = await run([["user_phantom", phantom], ["user_bob", bob]], 300);
+  assert.equal(settled.user_phantom.decision.kind, "unusable");
+  assert.equal(settled.user_bob.decision.kind, "known");
+  assert.equal(getPeerPin(store, SCOPE, "user_phantom"), null, "the losing row kept a pin");
+  assert.equal(trust(["user_bob"]), true, "a refused phantom's leftover pin blocked Bob");
 
   // Both first seen in one member list: nobody is older, so it's a conflict used for neither.
   pins = {};
@@ -327,6 +346,49 @@ const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, p
   assert.equal(trust(["user_bob", "user_twin"]), false, "a key pinned for two listed members was trusted");
   assert.equal(trust(["user_bob"], seed(7)), false, "a key that is yours and pinned for a member was trusted");
   assert.equal(trust([], seed(7)), true);
+}
+
+/* ── a member who moved rows, and a proven claim over a legacy pin (round 6) ── */
+
+{
+  const run = (members: [string, { dm: string; person: string }][], now: number) =>
+    evaluateMemberKeys({ store, scope: SCOPE, ownKey: null, members: members.map(([serverUserId, b]) => ({ serverUserId, dmKeyBinding: b.dm, personKeyBinding: b.person })), myServerUserId: "me", now });
+
+  // The guest row's pin moves to the account row the key holder signed `prev` on, comparison and all.
+  pins = {};
+  await run([["user_guest", await bindings({ sub: "user_guest" })]], 100);
+  const guestPin = getPeerPin(store, SCOPE, "user_guest");
+  assert.ok(guestPin && markPeerCompared(store, SCOPE, "user_guest", guestPin, 150));
+  const moved = await run([["user_bob", await bindings({ prev: "user_guest" })]], 200);
+  assert.ok(moved.user_bob.decision.kind === "first" && moved.user_bob.decision.movedFrom === "user_guest");
+  assert.equal(getPeerPin(store, SCOPE, "user_guest"), null, "the old row kept its pin after the move");
+  const after = getPeerPin(store, SCOPE, "user_bob");
+  assert.equal(after?.firstSeenAt, 100);
+  assert.equal(after?.comparedAt, 150, "the move dropped the comparison");
+  assert.ok(after?.personProvenAt !== undefined);
+  assert.equal((await run([["user_bob", await bindings({ prev: "user_guest" })]], 300)).user_bob.personKey.kind, "known");
+
+  // `prev` is inside the proof: edited into the payload it breaks the pop, and without it the old rule holds.
+  pins = {};
+  await run([["user_guest", await bindings({ sub: "user_guest" })]], 100);
+  const plain = await bindings();
+  const [h, body, sig] = plain.dm.split(".");
+  const edited = { ...JSON.parse(Buffer.from(body, "base64url").toString()), prev: "user_guest" };
+  const forged = `${h}.${Buffer.from(JSON.stringify(edited)).toString("base64url")}.${sig}`;
+  assert.equal((await run([["user_bob", { dm: forged, person: plain.person }]], 200)).user_bob.decision.kind, "unusable");
+  const noPrev = await run([["user_bob", plain]], 200);
+  assert.ok(noPrev.user_bob.decision.kind === "unusable" && noPrev.user_bob.decision.heldBy === "user_guest");
+  // A `prev` naming a row pinned with another key moves nothing.
+  const elsewhere = await run([["user_bob", await bindings({ s: 9, prev: "user_guest" })]], 200);
+  assert.notEqual(elsewhere.user_bob.decision.kind === "first" && elsewhere.user_bob.decision.movedFrom, "user_guest");
+  assert.ok(getPeerPin(store, SCOPE, "user_guest"));
+
+  // A legacy pin seen first doesn't beat a proven binding for the same key: proof outranks age.
+  pins = {};
+  await run([["user_phantom", await bindings({ sub: null })]], 100);
+  const proven = await run([["user_bob", await bindings()], ["user_phantom", await bindings({ sub: null })]], 200);
+  assert.equal(proven.user_bob.decision.kind, "first", "an older legacy pin beat a proven binding");
+  assert.equal(proven.user_phantom.decision.kind, "unusable");
 }
 
 console.log("binding-pop: the vectors hold, a binding proves its key for its member only, copies and downgrades are refused, requireProof trusts proven pins only, and trust needs exactly one holder, the row that held a key first keeps it, and verification is cofactorless");

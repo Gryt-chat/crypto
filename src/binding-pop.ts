@@ -33,7 +33,7 @@ function prefixed(value: string, lengthBytes: 1 | 2, what: string): Uint8Array {
 }
 
 /** context || u16 scope || u16 sub || u8 thumbprint || u64 iat. Big-endian, UTF-8, no padding. */
-export function bindingPopMessage(context: string, scope: string, sub: string, thumbprint: string, iat: number): Uint8Array {
+export function bindingPopMessage(context: string, scope: string, sub: string, thumbprint: string, iat: number, prev?: string): Uint8Array {
   if (!Number.isSafeInteger(iat) || iat < 0) throw new Error("A binding's time is a whole number of seconds.");
   const time = new Uint8Array(8);
   new DataView(time.buffer).setBigUint64(0, BigInt(iat));
@@ -43,6 +43,8 @@ export function bindingPopMessage(context: string, scope: string, sub: string, t
     prefixed(sub, 2, "member id"),
     prefixed(thumbprint, 1, "thumbprint"),
     time,
+    // Only when the member moved rows; absent, the bytes are what they were before `prev`.
+    prev === undefined ? new Uint8Array(0) : prefixed(prev, 2, "previous member id"),
   );
 }
 
@@ -122,7 +124,8 @@ export function checkPop(
     throw new Error("That binding names a member without a proof, or the other way round.");
   }
   if (memberId !== undefined && payload.sub !== memberId) throw new Error("That binding was signed for a different member.");
-  const message = bindingPopMessage(context, payload.scope as string, payload.sub, thumbprint, payload.iat as number);
+  if (payload.prev !== undefined && typeof payload.prev !== "string") throw new Error("That binding's previous member id isn't text.");
+  const message = bindingPopMessage(context, payload.scope as string, payload.sub, thumbprint, payload.iat as number, payload.prev);
   if (!verify(message, base64UrlDecode(payload.pop))) throw new Error("That binding's proof of possession does not check out.");
   return memberId !== undefined;
 }

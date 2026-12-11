@@ -7,7 +7,9 @@ import { base64Url } from "./base64";
 import {
   evaluatePeerKey,
   evaluatePersonKey,
+  forgetPeerPin,
   getPeerPin,
+  movePeerPin,
   type PeerKeyDecision,
   type PeerPinStore,
   type PersonKeyDecision,
@@ -80,6 +82,9 @@ export async function evaluateMemberKeys({
     const upgrade = decision.kind === "known" && decision.verified.proven && decision.pin.dmProvenAt === undefined;
     // A conflict is recorded too, so the row it conflicts with sees it and neither is used.
     const conflictFirst = decision.kind === "conflict" && !getPeerPin(store, scope, member.serverUserId);
+    if (decision.kind === "first" && decision.movedFrom && !isSelf) movePeerPin(store, scope, decision.movedFrom, member.serverUserId);
+    // A row that lost the key to an older holder keeps no pin, or that pin would block the holder too.
+    if (decision.kind === "unusable" && decision.heldBy && !isSelf) forgetPeerPin(store, scope, member.serverUserId);
     if ((decision.kind === "first" || upgrade || conflictFirst) && !isSelf) {
       pinPeerKey(store, scope, member.serverUserId, decision.verified, now);
     }
