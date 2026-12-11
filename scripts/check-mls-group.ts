@@ -28,6 +28,7 @@ import {
   mlsCiphersuite,
   mlsGroupInfo,
   mlsGroupMembers,
+  mlsMessageSender,
   mlsWelcomeRefs,
   processMlsMessage,
   readMlsKeyPackage,
@@ -198,6 +199,15 @@ async function send(from: MlsGroupState, to: MlsGroupState[], words: string) {
   }
   assert.equal(sizes.get(2) - sizes.get(1), 256, "the step is not 256 bytes");
   assert.equal(sizes.size, 5);
+
+  // The sender's leaf, read without using up the key the message is then decrypted with.
+  const out = await encryptMlsMessage(laptop, text("from the laptop"));
+  laptop = out.state;
+  assert.equal((await mlsMessageSender(mia, out.message, SCOPE))?.deviceId, kariLaptop.deviceId);
+  assert.equal((await mlsMessageSender(laptop, out.message, SCOPE))?.deviceId, kariLaptop.deviceId);
+  assert.equal(await mlsMessageSender(mia, out.message, asIdentityScope("srv:other")), null);
+  assert.equal(await mlsMessageSender(mia, added.commit, SCOPE), null);
+  mia = (await decryptMlsMessage(mia, out.message)).state;
 }
 
 /* ── a DM refuses what could let the server or a member widen it ───────── */
@@ -246,10 +256,14 @@ async function send(from: MlsGroupState, to: MlsGroupState[], words: string) {
 
 {
   const before = mlsGroupInfo(mia).epoch;
+  const late = await encryptMlsMessage(laptop, text("sent before the update"));
+  laptop = late.state;
   const update = await updateMlsLeaf(mia);
   laptop = reload((await processMlsMessage(laptop, update.commit)).state);
   mia = reload(update.state);
   assert.equal(mlsGroupInfo(mia).epoch, before + 1n);
+  assert.equal((await mlsMessageSender(mia, late.message, SCOPE))?.deviceId, kariLaptop.deviceId, "an older epoch's sender wasn't found in that epoch's tree");
+  assert.equal(read((await decryptMlsMessage(mia, late.message)).plaintext), "sent before the update");
   const m = await send(laptop, [mia], "after the update");
   assert.equal(mlsGroupInfo(m.to[0]).epoch, mlsGroupInfo(m.from).epoch);
 }

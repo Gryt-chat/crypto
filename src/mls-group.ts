@@ -35,6 +35,7 @@ import {
 } from "ts-mls";
 import { ratchetTreeFromExtension } from "ts-mls/groupInfo.js";
 import { makeKeyPackageRef, verifyKeyPackage } from "ts-mls/keyPackage.js";
+import { decryptSenderData } from "ts-mls/privateMessage.js";
 
 import { base64Url } from "./base64";
 import { type TrustPersonKey, createMlsAuthenticationService, deviceCertificateOf } from "./mls-authentication";
@@ -444,6 +445,23 @@ function checkExternalJoin(before: MlsGroupState, after: MlsGroupState, scope: I
   if ([...was].some(([key, person]) => !now.has(key) && person !== joined[0])) {
     throw new Error("An external join may only take out its own person's leaf.");
   }
+}
+
+/**
+ * Whose leaf sent a private message, read from its sender data in the tree of its epoch. Uses up
+ * no key. Unverified on its own: `processMlsMessage` then checks the signature against this leaf.
+ */
+export async function mlsMessageSender(state: MlsGroupState, bytes: Uint8Array, scope: IdentityScope): Promise<DeviceCertificate | null> {
+  const m = unwire(bytes);
+  if (m.wireformat !== "mls_private_message") return null;
+  const pm = m.privateMessage;
+  const at = pm.epoch < state.groupContext.epoch
+    ? state.historicalReceiverData.get(pm.epoch)
+    : { senderDataSecret: state.keySchedule.senderDataSecret, ratchetTree: state.ratchetTree };
+  if (!at) return null;
+  const sender = await decryptSenderData(pm, at.senderDataSecret, await mlsCiphersuite()).catch(() => undefined);
+  const node = sender ? at.ratchetTree[sender.leafIndex * 2] : undefined;
+  return node?.nodeType === "leaf" ? deviceCertificateOf(node.leaf.credential, scope) : null;
 }
 
 /** `processMlsMessage` for when only a message will do. */
