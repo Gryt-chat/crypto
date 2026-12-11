@@ -315,8 +315,8 @@ const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, p
   const settled = await run([["user_phantom", phantom], ["user_bob", bob]], 300);
   assert.equal(settled.user_phantom.decision.kind, "unusable");
   assert.equal(settled.user_bob.decision.kind, "known");
-  assert.equal(getPeerPin(store, SCOPE, "user_phantom"), null, "the losing row kept a pin");
-  assert.equal(trust(["user_bob"]), true, "a refused phantom's leftover pin blocked Bob");
+  assert.equal(trust(["user_bob"]), true, "a younger refused holder's pin blocked Bob");
+  assert.equal(trust(["user_phantom"]), false);
 
   // Both first seen in one member list: nobody is older, so it's a conflict used for neither.
   pins = {};
@@ -389,6 +389,32 @@ const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, p
   const proven = await run([["user_bob", await bindings()], ["user_phantom", await bindings({ sub: null })]], 200);
   assert.equal(proven.user_bob.decision.kind, "first", "an older legacy pin beat a proven binding");
   assert.equal(proven.user_phantom.decision.kind, "unusable");
+}
+
+/* ── a refusal leaves the refused row's pin exactly as it was (round 7) ── */
+
+{
+  const run = (members: [string, { dm: string; person: string }][], now: number) =>
+    evaluateMemberKeys({ store, scope: SCOPE, ownKey: null, members: members.map(([serverUserId, b]) => ({ serverUserId, dmKeyBinding: b.dm, personKeyBinding: b.person })), myServerUserId: "me", now });
+  const host = await identity();
+
+  // Bob is pinned and compared. A host row Q holds a host key from earlier.
+  pins = {};
+  await run([["user_bob", await bindings()]], 1000);
+  const pinned = getPeerPin(store, SCOPE, "user_bob");
+  assert.ok(pinned && markPeerCompared(store, SCOPE, "user_bob", pinned, 1001));
+  const compared = structuredClone(getPeerPin(store, SCOPE, "user_bob"));
+  await run([["user_q", await bindings({ who: host, s: 13, sub: "user_q" })]], 500);
+
+  // The host shows Bob's row with Q's key: refused, and Bob's pin is untouched.
+  const taken = await run([["user_bob", await bindings({ who: host, s: 13 })]], 2000);
+  assert.equal(taken.user_bob.decision.kind, "unusable");
+  assert.deepEqual(getPeerPin(store, SCOPE, "user_bob"), compared, "a refused binding changed Bob's compared pin");
+
+  // So a fresh key on Bob's row afterwards reads as changed, never as first.
+  const fresh = await run([["user_bob", await bindings({ who: host, s: 17 })]], 3000);
+  assert.equal(fresh.user_bob.decision.kind, "changed", "a stripped pin let a fresh key through as first");
+  assert.deepEqual(getPeerPin(store, SCOPE, "user_bob"), compared);
 }
 
 console.log("binding-pop: the vectors hold, a binding proves its key for its member only, copies and downgrades are refused, requireProof trusts proven pins only, and trust needs exactly one holder, the row that held a key first keeps it, and verification is cofactorless");

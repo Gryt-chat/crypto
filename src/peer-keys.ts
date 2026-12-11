@@ -78,7 +78,7 @@ function pinKey(scope: IdentityScope, memberId: string): string {
   return `${scope} ${memberId}`;
 }
 
-/** Another member whose pin on this server, listed or not, holds `key` as proven, or null. */
+/** Another member whose pin on this server holds `key` as proven, or null. Against a proven pin, only one held as long counts. */
 export function provenForAnother(
   store: PeerPinStore,
   scope: IdentityScope,
@@ -87,13 +87,11 @@ export function provenForAnother(
   key: string,
 ): string | null {
   const own = pinKey(scope, memberId);
-  const found = Object.entries(store.read()).find(([id, pin]) =>
-    id !== own &&
-    id.startsWith(`${scope} `) &&
-    (field === "dm"
-      ? pin.dmPublicKey === key && pin.dmProvenAt !== undefined
-      : pin.personPublicKey === key && pin.personProvenAt !== undefined),
-  );
+  const pins = store.read();
+  const holds = (pin: PeerPin | undefined) =>
+    field === "dm" ? pin?.dmPublicKey === key && pin.dmProvenAt !== undefined : pin?.personPublicKey === key && pin.personProvenAt !== undefined;
+  const mine = holds(pins[own]) ? pins[own].firstSeenAt : Infinity;
+  const found = Object.entries(pins).find(([id, pin]) => id !== own && id.startsWith(`${scope} `) && holds(pin) && pin.firstSeenAt <= mine);
   return found ? found[0].slice(scope.length + 1) : null;
 }
 
