@@ -28,6 +28,7 @@ export default tseslint.config(
   // unknown: socket payloads arrive unchecked and are validated there.
   {
     files: [
+      "src/binding-pop.ts",
       "src/dm-key-binding.ts",
       "src/mls-person-key.ts",
     ],
