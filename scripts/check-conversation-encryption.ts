@@ -107,8 +107,8 @@ const self = { memberId: me.memberId, publicKey: me.keys.publicKey };
   const decision = decideSealing({ members: [usable(bob)], self: null });
 
   assert.equal(decision.kind, "plaintext");
-  assert.deepEqual(decision.blockedBy, [],
-    "a device that has not finished joining is not somebody else's fault, and naming a member for it would be wrong");
+  assert.deepEqual(decision.blockedBy, [{ memberId: "", reason: "own-key" }],
+    "with no key of our own the sender has to be asked, and no member is named for it");
 }
 
 /* ── the round trip, for everybody in it ────────────────────────────────── */
