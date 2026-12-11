@@ -291,6 +291,19 @@ const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, p
   assert.equal(trust(["user_bob"]), false, "a key proven on two rows was trusted for one");
   assert.equal(trust(["user_phantom"]), false, "a key proven on two rows was trusted for the phantom");
 
+  // Comparing codes with Bob settles it: the phantom's pin goes, and its key stays refused.
+  const bobPin = getPeerPin(store, SCOPE, "user_bob");
+  assert.ok(bobPin && markPeerCompared(store, SCOPE, "user_bob", bobPin));
+  assert.equal(getPeerPin(store, SCOPE, "user_phantom"), null, "the other row's pin survived a comparison");
+  const settled = await run("user_phantom", phantom);
+  assert.equal(settled.user_phantom.decision.kind, "unusable");
+  assert.equal(settled.user_phantom.personKey.kind, "unusable");
+  assert.equal(getPeerPin(store, SCOPE, "user_phantom"), null, "the phantom was pinned again after the comparison");
+  const winner = await run("user_bob", bob);
+  assert.equal(winner.user_bob.decision.kind, "known");
+  assert.equal(winner.user_bob.personKey.kind, "known");
+  assert.equal(trust(["user_bob"]), true, "the compared row isn't trusted");
+
   /* ── trust needs exactly one holder ─────────────────────────────────────── */
 
   pins = {};
