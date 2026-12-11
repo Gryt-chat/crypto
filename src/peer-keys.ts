@@ -339,8 +339,8 @@ export function pinPersonKey(
 }
 
 /**
- * The `trustPersonKey` for one conversation: your own person key, or one pinned for one of
- * `memberIds`. Reads the pins on every call, so a key pinned later counts from then.
+ * The `trustPersonKey` for one conversation: a person key that is yours or pinned for exactly one of
+ * `memberIds`, like core's `personOf`. Reads the pins on every call, so a later pin counts from then.
  */
 export function trustPinnedPersonKeys({
   store,
@@ -361,10 +361,10 @@ export function trustPinnedPersonKeys({
   return (certificate) => {
     if (certificate.scope !== scope) return false;
     const presented = base64Url(certificate.personPublicKey);
-    if (presented === own) return true;
-    return memberIds.some((id) => {
+    const holders = [...new Set(memberIds)].filter((id) => {
       const pin = getPeerPin(store, scope, id);
       return pin?.personPublicKey === presented && (!requireProof || pin.personProvenAt !== undefined);
     });
+    return holders.length + (presented === own ? 1 : 0) === 1;
   };
 }

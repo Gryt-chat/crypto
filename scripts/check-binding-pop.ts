@@ -231,6 +231,16 @@ const bindings = async ({ who = bob, s = 7, sub = "user_bob" as string | null, p
     const pin = getPeerPin(store, SCOPE, id);
     assert.ok(pin?.dmProvenAt && pin.personProvenAt, `${id} wasn't pinned proven`);
   }
+
+  // Trusted for one listed holder, never for two: a key pinned to two people names neither.
+  const cert = { scope: SCOPE, personPublicKey: derivePersonKeyPair(seed(7), SCOPE).publicKey } as Parameters<ReturnType<typeof trustPinnedPersonKeys>>[0];
+  const trust = (memberIds: string[], own = seed(3)) =>
+    trustPinnedPersonKeys({ store, scope: SCOPE, memberIds, ownPersonKey: derivePersonKeyPair(own, SCOPE).publicKey })(cert);
+  assert.equal(trust(["user_bob"]), true);
+  assert.equal(trust(["user_bob", "user_bob"]), true, "a member listed twice counted as two");
+  assert.equal(trust(["user_bob", "guest_bob"]), false, "a key pinned for two listed members was trusted");
+  assert.equal(trust(["user_bob"], seed(7)), false, "a key that is yours and pinned for a member was trusted");
+  assert.equal(trust([], seed(7)), true);
 }
 
-console.log("binding-pop: the vectors hold, a binding proves its key for its member only, copies and downgrades are refused, and requireProof trusts proven pins only");
+console.log("binding-pop: the vectors hold, a binding proves its key for its member only, copies and downgrades are refused, requireProof trusts proven pins only, and trust needs exactly one holder");
