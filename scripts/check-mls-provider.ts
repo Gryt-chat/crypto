@@ -14,7 +14,8 @@ const {
   grytMlsCryptoProvider,
   setMlsSignatureVerifier,
 } = await import("../dist/index.js");
-const { ed25519 } = await import("@noble/curves/ed25519.js");
+const { ED25519_TORSION_SUBGROUP, ed25519 } = await import("@noble/curves/ed25519.js");
+const { sha512 } = await import("@noble/hashes/sha2.js");
 const {
   createApplicationMessage,
   createCommit,
@@ -130,6 +131,20 @@ const { hpke, signature, hash, kdf } = cs;
   const forged = new Uint8Array(64);
   forged[0] = 1;
   assert.equal(await signature.verify(identity, enc.encode("anything"), forged), false, "verification is not strict RFC 8032");
+
+  // R with a torsion part passes noble's cofactored check; GrytRS's verify_strict refuses it, so this must too.
+  {
+    const { Point } = ed25519;
+    const leInt = (b: Uint8Array) => BigInt(`0x${Buffer.from(Uint8Array.from(b).reverse()).toString("hex") || "0"}`);
+    const { scalar, pointBytes } = ed25519.utils.getExtendedPublicKey(ed25519.utils.randomSecretKey());
+    const message = enc.encode("torsion");
+    const r = 123456789n;
+    const R = Point.BASE.multiply(r).add(Point.fromHex(ED25519_TORSION_SUBGROUP[1])).toBytes();
+    const k = Point.Fn.create(leInt(sha512(new Uint8Array([...R, ...pointBytes, ...message]))));
+    const torsion = new Uint8Array([...R, ...Point.Fn.toBytes(Point.Fn.add(r, Point.Fn.mul(k, scalar)))]);
+    assert.equal(ed25519.verify(torsion, message, pointBytes, { zip215: false }), true, "the fixture no longer exercises the cofactor");
+    assert.equal(await signature.verify(pointBytes, message, torsion), false, "a torsion component in R was accepted");
+  }
   assert.equal(await signature.verify(pk, new Uint8Array(), new Uint8Array(3)), false, "a short signature threw or verified");
   assert.equal(await signature.verify(pk.slice(1), new Uint8Array(), unhex(sig)), false, "a short key threw or verified");
 

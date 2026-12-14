@@ -9,6 +9,7 @@ import { expand as hkdfExpand, extract as hkdfExtract } from "@noble/hashes/hkdf
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { randomBytes } from "@noble/hashes/utils.js";
+import { ed25519VerifyStrict } from "./binding-pop";
 import type {
   Ciphersuite,
   CiphersuiteImpl,
@@ -223,9 +224,17 @@ function canonicalS(signature: Uint8Array): boolean {
   return s < ED25519_L;
 }
 
+function smallOrderR(signature: Uint8Array): boolean {
+  try {
+    return ed25519.Point.fromBytes(signature.subarray(0, 32), false).isSmallOrder();
+  } catch {
+    return true;
+  }
+}
+
 /**
- * A platform "valid" is cofactorless, which noble's cofactored check also passes, so it's trusted once
- * the key and S are strict. A platform "invalid" goes to noble, so every client still agrees.
+ * A platform "valid" is cofactorless, so it's trusted once the key, R and S are strict as verify_strict
+ * asks. A platform "invalid" goes to ed25519VerifyStrict, so every client still agrees.
  */
 function platformSaysValid(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean {
   return (
@@ -234,14 +243,15 @@ function platformSaysValid(publicKey: Uint8Array, message: Uint8Array, signature
     signature.length === 64 &&
     canonicalS(signature) &&
     strictKey(publicKey) &&
+    !smallOrderR(signature) &&
     platformVerify(publicKey, message, signature) === true
   );
 }
 
-/** Strict RFC 8032, through the platform when it can say "valid". Throws on a malformed key, like noble. */
+/** Cofactorless and strict, as GrytRS's verify_strict, through the platform when it can say "valid". */
 export function ed25519Valid(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean {
   if (platformSaysValid(publicKey, message, signature)) return true;
-  return ed25519.verify(signature, message, publicKey, { zip215: false });
+  return ed25519VerifyStrict(publicKey, message, signature);
 }
 
 const suite1: Omit<CiphersuiteImpl, "name"> = {
