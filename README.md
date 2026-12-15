@@ -2,6 +2,11 @@
   <img src="https://raw.githubusercontent.com/Gryt-chat/client/main/public/logo.svg" width="80" alt="Gryt logo" />
   <h1>@gryt/crypto</h1>
   <p>Message encryption for <a href="https://gryt.chat">Gryt</a>.<br />Key derivation, key bindings, sealed envelopes, pinning, and the code two people compare out of band.</p>
+  <p>
+    <a href="https://www.npmjs.com/package/@gryt/crypto"><img src="https://img.shields.io/npm/v/@gryt/crypto?style=flat-square&label=npm&color=968FF8&cacheSeconds=3600" alt="npm" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-968FF8?style=flat-square" alt="License: AGPL-3.0" /></a>
+    <a href="https://docs.gryt.chat"><img src="https://img.shields.io/badge/docs-docs.gryt.chat-968FF8?style=flat-square" alt="Docs" /></a>
+  </p>
 </div>
 
 <br />
