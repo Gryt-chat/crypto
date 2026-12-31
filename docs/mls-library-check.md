@@ -37,7 +37,7 @@ phone. There are eight conditions further down. Three of them change the plan:
 | History | 0.1.0 in June 2025, 1.0.0 in July 2025. Minor releases about monthly until 1.6.1 in January 2026. After that, work moved to 2.0, with 16 release candidates from January to July 2026. 1.x is a maintenance branch that gets security fixes. |
 | Activity | 108 stars, 21 forks. Last commit 2026-09-24. 11 open issues, 3 of them from dependabot. |
 | Audit | None. The README says so, and suggests an independent review before production use. |
-| Licence | MIT, which is fine next to `@gryt/crypto`'s AGPL-3.0. |
+| Licence | MIT, which is fine next to `@gryt/crypto`'s licence. |
 | Dependencies | One, `@hpke/core` 1.9.0, pinned exactly. Seven optional peers, also pinned exactly: `@noble/curves` 2.0.1, `@noble/ciphers` 2.1.1, `@hpke/chacha20poly1305`, `@hpke/dhkem-x448`, `@hpke/ml-kem`, `@hpke/hybridkem-x-wing` and `@noble/post-quantum`. |
 | Size | 691 KB unpacked. The whole public API plus the pure provider bundles to 138 KB minified, 36 KB gzipped, without `@noble`. With `@noble` it's 236 KB minified and 74 KB gzipped, and the app already ships most of that. |
 | Interop | The repository runs the same RFC vector files in its own tests. It also has an `interop/` gRPC client for the `mls-implementations` test harness. |
